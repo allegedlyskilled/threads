@@ -1,3 +1,42 @@
+import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-export const register: Register = () => {}
+import { COORDINATOR } from './model'
+
+const isOn = atom({ plugin: 'threads', key: 'isOn' } as const, true)
+
+const BLOCKED = ['Edit', 'Write', 'NotebookEdit', 'Bash']
+const DENY = 'threads: the main chat routes work and does not change files. Start a thread with the Agent tool (run_in_background: true), or send this to the thread already on it with SendMessage.'
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    await $.command.register({ name: 'threads', description: 'Route work to background threads: /threads on or off' })
+    return next(e)
+  })
+
+  // Only the person's own prompts: slash commands and unseen (meta) prompts go through as they are.
+  on('prompt.submit', async ($, e, next) => {
+    if (e.command || e.isMeta || !(await read($, isOn))) return next(e)
+    return next({ ...e, context: [...(e.context ?? []), COORDINATOR] })
+  }).catch(($, e, next) => next(e))
+
+  on('tool.call', async ($, e, next) => {
+    if (e.agentId === undefined && BLOCKED.includes(e.tool) && (await read($, isOn))) return { deny: DENY }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('command.run', { command: 'threads' }, async ($, e) => {
+    const arg = e.args.trim()
+    if (arg === 'off') {
+      await update($, isOn, () => false)
+      return { text: 'Threads off: this chat works on its own again.' }
+    }
+    if (arg === 'on') {
+      await update($, isOn, () => true)
+      return { text: 'Threads on.' }
+    }
+    // shortcut: no pane yet, Task 4 opens it here.
+    if (arg === '') return { text: '' }
+    return { text: 'Usage: /threads [on|off]' }
+  })
+}

@@ -8,3 +8,11 @@ export type Thread = {
   line: string
   at: number
 }
+
+declare module 'claude-code' {
+  interface PluginState {
+    threads: {
+      isOn: boolean
+    }
+  }
+}

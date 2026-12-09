@@ -1,10 +1,25 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
+import type { Thread } from '../types'
 import { COORDINATOR } from './model'
 
 // Stubs the engine under the mod's hooks; `reached` collects the tool calls that got past them.
-async function start($: any, on: any, reached: any[] = []) {
+// `live` is what agent.list answers; `said` maps an agent id to its last assistant text.
+// `tick()` runs one 2 s poll; `saved()` is the threads atom as last written.
+async function start($: any, on: any, reached: any[] = [], live: any[] = [], said: Record<string, string> = {}) {
+  const clock = mock.clock(on)
+  let threads: Thread[] = []
+  on('state.set', (_: unknown, e: { key: string; value: unknown }, next: any) => {
+    if (e.key === 'threads') threads = e.value as Thread[]
+    return next(e)
+  })
   on('command.register', () => ({ value: { command: 'threads' } }))
+  on('tool.register', (_: unknown, e: { name: string }) => ({ value: { tool: `mcp__threads__${e.name}` } }))
+  on('agent.list', () => ({ value: live }))
+  on('session.messages', (_: unknown, e: { agentId: string }) => ({
+    value: [{ role: 'assistant', text: said[e.agentId] ?? '', toolUses: [] }],
+  }))
+  on('session.send', () => ({ isDelivered: true }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('prompt.submit', (_: unknown, e: { text: string; context?: string[] }) => ({ text: e.text, context: e.context }))
   on('tool.call', (_: unknown, e: unknown) => {
@@ -12,6 +27,7 @@ async function start($: any, on: any, reached: any[] = []) {
     return { result: {} }
   })
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  return { tick: () => clock.advance(2000), saved: () => threads }
 }
 
 const typed = (text: string, more: object = {}) => ({ text, wait: false, origin: { kind: 'composer' }, ...more })
@@ -78,3 +94,68 @@ test('off lifts the block', async ($, on) => {
   expect(r.deny).toBeUndefined()
   expect(reached.map(c => c.tool)).toEqual(['Edit'])
 })
+
+const login = { id: 'a1', description: 'Fix the login form', type: 'general-purpose', status: 'completed' }
+const resolveCall = (input: object) => ({ tool: 'mcp__threads__resolve_thread', ...input })
+
+test('a main-loop background agent becomes a thread', async ($, on) => {
+  const { tick, saved } = await start($, on, [], [login], { a1: '\nFixed the login form.\nDetails' })
+  await tick()
+
+  expect(saved()).toEqual([
+    { id: 'a1', title: 'Fix the login form', status: 'completed', isResolved: false, line: 'Fixed the login form.', at: 2000 },
+  ])
+})
+
+test('a thread survives leaving the list', async ($, on) => {
+  const live = [login]
+  const { tick, saved } = await start($, on, [], live)
+  await tick()
+  live.length = 0
+  await tick()
+
+  expect(saved().map(t => [t.id, t.status, t.at])).toEqual([['a1', 'completed', 2000]])
+})
+
+test('nested agents are not threads', async ($, on) => {
+  const { tick, saved } = await start($, on, [], [login, { ...login, id: 'n1', parentId: 'a1' }])
+  await tick()
+
+  expect(saved().map(t => t.id)).toEqual(['a1'])
+})
+
+test('the orchestrator resolves a thread', async ($, on) => {
+  const reached: any[] = []
+  const { tick, saved } = await start($, on, reached, [login])
+  await tick()
+
+  const r: any = await $.tool.call(resolveCall({ thread: 'fix the LOGIN form' }) as any)
+  expect(r.result).toMatch(/Fix the login form/)
+  expect(saved()[0]!.isResolved).toBe(true)
+
+  await $.tool.call(resolveCall({ thread: 'a1', isResolved: false }) as any)
+  expect(saved()[0]!.isResolved).toBe(false)
+
+  const bad: any = await $.tool.call(resolveCall({ thread: 'nope' }) as any)
+  expect(bad.deny).toMatch(/Fix the login form/)
+  expect(reached).toHaveLength(0)
+})
+
+test('a shared title is ambiguous', async ($, on) => {
+  const { tick } = await start($, on, [], [login, { ...login, id: 'a2' }])
+  await tick()
+
+  const r: any = await $.tool.call(resolveCall({ thread: 'Fix the login form' }) as any)
+  expect(r.deny).toMatch(/a1, a2/)
+})
+
+test('messaging a resolved thread reopens it', async ($, on) => {
+  const { tick, saved } = await start($, on, [], [login])
+  await tick()
+  await $.tool.call(resolveCall({ thread: 'a1' }) as any)
+  expect(saved()[0]!.isResolved).toBe(true)
+
+  await $.session.send({ to: 'a1', text: 'Also the signup form' } as any)
+  expect(saved()[0]!.isResolved).toBe(false)
+})
+

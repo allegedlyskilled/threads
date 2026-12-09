@@ -23,3 +23,10 @@ test('merge keeps threads that left the live list and ignores nested agents', ()
   expect(out[1]).toMatchObject({ title: 'Add a dark theme', status: 'running', at: 9 })
   expect(out[0]!.at).toBe(5)
 })
+
+test('merge keeps the time of an unchanged thread and names an untitled one', () => {
+  const known = [{ id: 'a', title: 'Fix the login form', status: 'running', isResolved: false, line: '', at: 5 }]
+  const out = merge(known as any, [{ id: 'a', status: 'running' }, { id: 'b', description: '', status: 'running' }] as any, 9)
+  expect(out[0]!.at).toBe(5)
+  expect(out[1]!.title).toBe('Thread')
+})

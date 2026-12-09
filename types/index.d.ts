@@ -13,6 +13,7 @@ declare module 'claude-code' {
   interface PluginState {
     threads: {
       isOn: boolean
+      threads: Thread[]
     }
   }
 }

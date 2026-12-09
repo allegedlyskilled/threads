@@ -20,13 +20,15 @@ const GROUPS: [Group, string][] = [
   ['idle', 'Idle'],
   ['resolved', 'Resolved'],
 ]
-// Where the surface last seated the pane.
+// Where the surface last seated the pane, or 'closed' once it closed.
 let seat = 'none'
 
-const RESOLVE = 'mcp__threads__resolve_thread'
+// The engine resolves the name as `mcp__threads__resolve_thread` or, where it leaves the name to plugins, bare.
+const RESOLVE = /^(mcp__threads__)?resolve_thread$/
 const RESOLVE_SPEC = {
   name: 'resolve_thread',
-  description: 'Mark a background thread resolved once its work is done and you have reported it to the user. Before you send a resolved thread new work, reopen it with isResolved: false.',
+  description: 'Mark a background thread resolved once its work is done and you have reported it to the user.',
+  isDeferred: false,
   inputSchema: {
     type: 'object',
     properties: {
@@ -43,15 +45,18 @@ export async function refresh($: EngineInterface): Promise<void> {
   const before = await read($, threads)
   const lines: Record<string, string> = {}
   for (const t of merge(before, live, now)) {
-    if (before.find(k => k.id === t.id)?.status === t.status) continue
-    const rows = await $.session.messages({ agentId: t.id })
+    if (t.status !== 'running' && before.find(k => k.id === t.id)?.status === t.status) continue
+    const rows = await $.session.messages({ agentId: t.id, last: 10 })
     const last = Array.isArray(rows) ? rows.findLast(m => m.role === 'assistant' && m.text) : undefined
     if (last) lines[t.id] = statusLine(last.text)
   }
   // Merges again onto what stands now, so a resolve that landed meanwhile is kept.
   await update($, threads, cur => merge(cur, live, now).map(t => (t.id in lines ? { ...t, line: lines[t.id]! } : t)))
   const id = await read($, picked)
-  if (id !== null) await loadTranscript($, id)
+  if (id === null) return
+  // The ui.close hook can't write state when a render closed the pane, so the poll clears it.
+  if (seat === 'closed') await update($, picked, () => null)
+  else await loadTranscript($, id)
 }
 
 async function loadTranscript($: EngineInterface, id: string): Promise<void> {
@@ -59,9 +64,10 @@ async function loadTranscript($: EngineInterface, id: string): Promise<void> {
   const said = Array.isArray(rows) ? rows.filter(m => m.text).map(m => ({ role: m.role, text: m.text })) : []
   // The person may have moved to another thread while this read.
   if ((await read($, picked)) !== id) return
-  const before = (await read($, transcript)).length
+  const before = await read($, transcript)
+  if (said.length === before.length && said.at(-1)?.text === before.at(-1)?.text) return
   await update($, transcript, () => said)
-  if (said.length > before) await $.ui.scroll({ in: PANE, to: 'end' }).catch(() => undefined)
+  if (said.length > before.length) await $.ui.scroll({ in: PANE, to: 'end' }).catch(() => undefined)
 }
 
 // Display order: Working, Idle, Resolved, newest first in each.
@@ -126,7 +132,9 @@ function find(list: Thread[], key: string): Thread | string {
 
 const BLOCKED = ['Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell']
 const DENY = 'threads: the main chat routes work and does not change files. Start a thread with the Agent tool (run_in_background: true), or send this to the thread already on it with SendMessage.'
-const isMainWrite = (e: { agentId?: string; tool: string }) => e.agentId === undefined && BLOCKED.includes(e.tool)
+// Only the main-loop model's own call: the engine raises it; another plugin's `$.tool.call` names that plugin.
+const isMainWrite = (e: { agentId?: string; tool: string }, next: { origin?: { plugin?: string } }) =>
+  e.agentId === undefined && BLOCKED.includes(e.tool) && (typeof next.origin?.plugin !== 'string' || next.origin.plugin === 'engine')
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -137,7 +145,8 @@ export const register: Register = on => {
   })
 
   on('tool.call', { tool: RESOLVE }, async ($, e) => {
-    const { thread, isResolved = true } = e as unknown as { thread: string; isResolved?: boolean }
+    const { thread, isResolved: raw } = e as unknown as { thread: string; isResolved?: boolean | string }
+    const isResolved = !(raw === false || raw === 'false')
     const t = find(await read($, threads), String(thread ?? ''))
     if (typeof t === 'string') return { deny: t }
     await resolve($, t.id, isResolved)
@@ -159,9 +168,9 @@ export const register: Register = on => {
 
   // Fails closed: when isOn can't be read, the main loop still may not write.
   on('tool.call', async ($, e, next) => {
-    if (isMainWrite(e) && (await read($, isOn))) return { deny: DENY }
+    if (isMainWrite(e, next) && (await read($, isOn))) return { deny: DENY }
     return next(e)
-  }).catch(($, e, next) => (next.called || !isMainWrite(e) ? next(e) : { deny: DENY }))
+  }).catch(($, e, next) => (next.called || !isMainWrite(e, next) ? next(e) : { deny: DENY }))
 
   on('command.run', { command: 'threads' }, async ($, e) => {
     const arg = e.args.trim()
@@ -175,7 +184,7 @@ export const register: Register = on => {
     }
     if (arg === '') {
       const isPlaced = await openThreads($, e.presentation.columns < DOCK_COLUMNS)
-      return { text: isPlaced ? '' : 'Threads is open but this surface is not showing it right now.' }
+      return isPlaced ? {} : { text: 'Threads is open but this surface is not showing it right now.' }
     }
     return { text: 'Usage: /threads [on|off]' }
   })
@@ -186,6 +195,12 @@ export const register: Register = on => {
     if ((await read($, picked)) !== null) await pick($, null)
     else await $.ui.close({ id: PANE })
     return {}
+  })
+
+  // However the pane closes, the poll stops reading the open thread's transcript.
+  on('ui.close', { id: PANE }, async ($, e, next) => {
+    seat = 'closed'
+    return next(e)
   })
 
   // One line of counts; resolved threads are done, so they aren't counted.
@@ -210,8 +225,9 @@ export const register: Register = on => {
     // to leave full screen. Docked, then inline: the window got too narrow. Either way it closes
     // rather than squeezing above the prompt.
     const isLeft = seat === 'full' && e.props.placement === 'inline' && !e.props.isPromptCovered
-    if (isLeft || (seat === 'dock' && e.props.placement === 'inline')) void $.ui.close({ id: PANE }).catch(() => undefined)
+    const isClosing = isLeft || (seat === 'dock' && e.props.placement === 'inline')
     seat = e.props.placement
+    if (isClosing) void $.ui.close({ id: PANE }).catch(() => undefined)
     const { Box, Button, Input, Text } = $.ui.resolve(e)
     const list = await read($, threads)
     const id = await read($, picked)

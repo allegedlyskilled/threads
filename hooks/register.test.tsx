@@ -6,15 +6,22 @@ import { COORDINATOR } from './model'
 // Stubs the engine under the mod's hooks; `reached` collects the tool calls that got past them.
 // `live` is what agent.list answers; `said` maps an agent id to its last assistant text.
 // `tick()` runs one 2 s poll; `saved()` is the threads atom as last written; `sent` collects session.send calls.
+// `spec()` is the tool spec the mod registered; `transcripts()` counts transcript writes.
 async function start($: any, on: any, reached: any[] = [], live: any[] = [], said: Record<string, string> = {}, sent: any[] = []) {
   const clock = mock.clock(on)
   let threads: Thread[] = []
+  let spec: any
+  let transcripts = 0
   on('state.set', (_: unknown, e: { key: string; value: unknown }, next: any) => {
     if (e.key === 'threads') threads = e.value as Thread[]
+    if (e.key === 'transcript') transcripts++
     return next(e)
   })
   on('command.register', () => ({ value: { command: 'threads' } }))
-  on('tool.register', (_: unknown, e: { name: string }) => ({ value: { tool: `mcp__threads__${e.name}` } }))
+  on('tool.register', (_: unknown, e: { name: string }) => {
+    spec = e
+    return { value: { tool: `mcp__threads__${e.name}` } }
+  })
   on('agent.list', () => ({ value: live }))
   on('session.messages', (_: unknown, e: { agentId: string }) => ({
     value: [
@@ -27,10 +34,10 @@ async function start($: any, on: any, reached: any[] = [], live: any[] = [], sai
     sent.push(e)
     return { isDelivered: true }
   })
-  on('ui.open', () => ({ isPlaced: true }))
-  on('ui.close', () => ({}))
-  on('ui.focus', () => ({}))
-  on('ui.scroll', () => ({}))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.close', () => ({ value: undefined }))
+  on('ui.focus', () => ({ value: undefined }))
+  on('ui.scroll', () => ({ value: undefined }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('prompt.submit', (_: unknown, e: { text: string; context?: string[] }) => ({ text: e.text, context: e.context }))
   on('tool.call', (_: unknown, e: unknown) => {
@@ -38,7 +45,7 @@ async function start($: any, on: any, reached: any[] = [], live: any[] = [], sai
     return { result: {} }
   })
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
-  return { tick: () => clock.advance(2000), saved: () => threads }
+  return { tick: () => clock.advance(2000), saved: () => threads, spec: () => spec, transcripts: () => transcripts }
 }
 
 const typed = (text: string, more: object = {}) => ({ text, wait: false, origin: { kind: 'composer' }, ...more })
@@ -152,6 +159,35 @@ test('the orchestrator resolves a thread', async ($, on) => {
   expect(reached).toHaveLength(0)
 })
 
+test('resolve_thread is listed up front and does not ask for a reopen', async ($, on) => {
+  const { spec } = await start($, on)
+
+  expect(spec().isDeferred).toBe(false)
+  expect(spec().description).not.toMatch(/reopen/i)
+})
+
+test('resolve_thread answers under its bare name, and "false" reopens', async ($, on) => {
+  const { tick, saved } = await start($, on, [], [login])
+  await tick()
+
+  await $.tool.call({ tool: 'resolve_thread', thread: 'a1' } as any)
+  expect(saved()[0]!.isResolved).toBe(true)
+
+  await $.tool.call(resolveCall({ thread: 'a1', isResolved: 'false' }) as any)
+  expect(saved()[0]!.isResolved).toBe(false)
+})
+
+test('a running thread keeps its status line current', async ($, on) => {
+  const said = { a1: 'Reading the form.' }
+  const { tick, saved } = await start($, on, [], [{ ...login, status: 'running' }], said)
+  await tick()
+  expect(saved()[0]!.line).toBe('Reading the form.')
+
+  said.a1 = 'Fixing the submit button.'
+  await tick()
+  expect(saved()[0]!.line).toBe('Fixing the submit button.')
+})
+
 test('a shared title is ambiguous', async ($, on) => {
   const { tick } = await start($, on, [], [login, { ...login, id: 'a2' }])
   await tick()
@@ -226,6 +262,33 @@ test('the thread view resolves and reopens', async ($, on) => {
 
   await ui.press({ key: 'back' })
   expect(await ui.find({ type: 'Text', text: /Resolved · 1/ })).toBeDefined()
+})
+
+test('/threads opens the pane with no output', async ($, on) => {
+  await start($, on)
+  const r: any = await $.command.run({ command: 'threads', args: '', presentation: { columns: 120 } } as any)
+
+  expect(r.text).toBeUndefined()
+})
+
+test('an unchanged transcript is not rewritten, and a closed pane stops reading', async ($, on) => {
+  const said = { a1: 'Fixed the login form.' }
+  const { tick, transcripts } = await start($, on, [], [login], said)
+  await tick()
+  await $.command.run({ command: 'threads', args: '', presentation: { columns: 120 } } as any)
+  const ui = await $.ui.mount(PANE as any)
+  await ui.press({ key: 'row:a1' })
+  const written = transcripts()
+
+  await tick()
+  expect(transcripts()).toBe(written)
+
+  // Docked, then drawn inline: the window got too narrow, so the pane closes itself.
+  await ui.unmount()
+  await $.ui.mount({ ...PANE, props: { ...PANE.props, placement: 'inline', isPromptCovered: false } } as any)
+  said.a1 = 'Also fixed the signup form.'
+  await tick()
+  expect(transcripts()).toBe(written)
 })
 
 test('blank steer is not sent', async ($, on) => {

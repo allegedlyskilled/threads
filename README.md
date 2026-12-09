@@ -32,13 +32,15 @@ The band above the prompt shows a count of your threads, such as `⟳ 3 working 
 - **List**: threads grouped as Working, Idle and Resolved, newest first, each with its latest status line and age.
 - **Thread**: what you and the thread have said, a Resolve or Reopen button, and a box to send it a message. A message you send there goes straight to the thread, so you can steer work that is under way.
 
-Escape goes back from a thread to the list, and closes the pane from the list.
+Docked, Escape goes back from a thread to the list, and closes the pane from the list. Full screen, Escape closes the pane; use Back to return to the list.
 
 ## Limits
 
 - Threads share your working folder. Two threads editing the same file can collide, so give them separate pieces of work.
 - Threads end with the session. They are not saved or restored.
 - Permission prompts are shared. A thread that needs a permission asks in the main chat.
+- The write block covers Edit, Write, NotebookEdit, Bash and PowerShell only. MCP tools that write are not blocked in the main chat.
+- `/threads on` and `/threads off` last for the session. A new session starts with threads on.
 
 ## Tests
 

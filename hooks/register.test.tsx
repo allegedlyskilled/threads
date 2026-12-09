@@ -49,6 +49,7 @@ test('main-loop writes are denied', async ($, on) => {
     { tool: 'Write', file_path: '/w/a.ts', content: 'x' },
     { tool: 'NotebookEdit', notebook_path: '/w/a.ipynb', new_source: 'x' },
     { tool: 'Bash', command: 'ls' },
+    { tool: 'PowerShell', command: 'Get-ChildItem' },
   ]) {
     const r: any = await $.tool.call(call as any)
     expect(r.deny).toMatch(/^threads:/)

@@ -5,8 +5,9 @@ import { COORDINATOR } from './model'
 
 const isOn = atom({ plugin: 'threads', key: 'isOn' } as const, true)
 
-const BLOCKED = ['Edit', 'Write', 'NotebookEdit', 'Bash']
+const BLOCKED = ['Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell']
 const DENY = 'threads: the main chat routes work and does not change files. Start a thread with the Agent tool (run_in_background: true), or send this to the thread already on it with SendMessage.'
+const isMainWrite = (e: { agentId?: string; tool: string }) => e.agentId === undefined && BLOCKED.includes(e.tool)
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -20,10 +21,11 @@ export const register: Register = on => {
     return next({ ...e, context: [...(e.context ?? []), COORDINATOR] })
   }).catch(($, e, next) => next(e))
 
+  // Fails closed: when isOn can't be read, the main loop still may not write.
   on('tool.call', async ($, e, next) => {
-    if (e.agentId === undefined && BLOCKED.includes(e.tool) && (await read($, isOn))) return { deny: DENY }
+    if (isMainWrite(e) && (await read($, isOn))) return { deny: DENY }
     return next(e)
-  }).catch(($, e, next) => next(e))
+  }).catch(($, e, next) => (next.called || !isMainWrite(e) ? next(e) : { deny: DENY }))
 
   on('command.run', { command: 'threads' }, async ($, e) => {
     const arg = e.args.trim()

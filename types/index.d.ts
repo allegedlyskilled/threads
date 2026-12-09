@@ -1,0 +1,10 @@
+export type Group = 'working' | 'idle' | 'resolved'
+
+export type Thread = {
+  id: string
+  title: string
+  status: 'pending' | 'running' | 'waiting' | 'idle' | 'completed' | 'failed' | 'killed'
+  isResolved: boolean
+  line: string
+  at: number
+}

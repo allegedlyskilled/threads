@@ -1,0 +1,25 @@
+import { expect, test } from 'claude-code/testing'
+
+import { groupOf, merge, statusLine } from './model'
+
+test('groupOf', () => {
+  const t = { id: 'a', title: 'x', isResolved: false, line: '', at: 0 }
+  expect(groupOf({ ...t, status: 'running' })).toBe('working')
+  expect(groupOf({ ...t, status: 'completed' })).toBe('idle')
+  expect(groupOf({ ...t, status: 'completed', isResolved: true })).toBe('resolved')
+  expect(groupOf({ ...t, status: 'running', isResolved: true })).toBe('working')
+})
+
+test('statusLine skips blank lines and cuts long ones', () => {
+  expect(statusLine('\n\n  Added the dark theme.\nMore')).toBe('Added the dark theme.')
+  expect(statusLine('x'.repeat(100), 10)).toBe('xxxxxxxxx…')
+})
+
+test('merge keeps threads that left the live list and ignores nested agents', () => {
+  const known = [{ id: 'a', title: 'Fix the login form', status: 'completed', isResolved: false, line: 'Done', at: 5 }]
+  const live = [{ id: 'b', description: 'Add a dark theme', status: 'running' }, { id: 'c', parentId: 'b', status: 'running' }]
+  const out = merge(known as any, live as any, 9)
+  expect(out.map(t => t.id)).toEqual(['a', 'b'])
+  expect(out[1]).toMatchObject({ title: 'Add a dark theme', status: 'running', at: 9 })
+  expect(out[0]!.at).toBe(5)
+})

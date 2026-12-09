@@ -30,3 +30,9 @@ test('merge keeps the time of an unchanged thread and names an untitled one', ()
   expect(out[0]!.at).toBe(5)
   expect(out[1]!.title).toBe('Thread')
 })
+
+test('merge carries the name SendMessage uses', () => {
+  const known = [{ id: 'a', title: 'Fix the login form', status: 'running', isResolved: false, line: '', at: 5 }]
+  const out = merge(known as any, [{ id: 'a', name: 'login', status: 'running' }, { id: 'b', name: 'theme', status: 'running' }] as any, 9)
+  expect(out.map(t => t.name)).toEqual(['login', 'theme'])
+})

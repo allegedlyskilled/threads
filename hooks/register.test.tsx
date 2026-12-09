@@ -159,3 +159,13 @@ test('messaging a resolved thread reopens it', async ($, on) => {
   expect(saved()[0]!.isResolved).toBe(false)
 })
 
+test('messaging a resolved thread by name reopens it', async ($, on) => {
+  const { tick, saved } = await start($, on, [], [{ ...login, name: 'login-fixer' }])
+  await tick()
+  await $.tool.call(resolveCall({ thread: 'a1' }) as any)
+  expect(saved()[0]!.isResolved).toBe(true)
+
+  await $.session.send({ to: 'login-fixer', text: 'Also the signup form' } as any)
+  expect(saved()[0]!.isResolved).toBe(false)
+})
+

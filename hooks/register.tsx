@@ -73,8 +73,8 @@ export const register: Register = on => {
 
   // A SendMessage to a resolved thread puts it back to work, so it reopens.
   on('session.send', async ($, e, next) => {
-    const t = (await read($, threads)).find(k => k.id === e.to && k.isResolved)
-    if (t) await resolve($, t.id, false)
+    const hit = (await read($, threads)).filter(k => k.isResolved && (k.id === e.to || k.name === e.to))
+    for (const t of hit) await resolve($, t.id, false)
     return next(e)
   }).catch(($, e, next) => next(e))
 

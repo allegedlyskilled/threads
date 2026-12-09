@@ -26,8 +26,12 @@ export function merge(known: Thread[], live: AgentInfo[], now: number): Thread[]
   for (const a of live) {
     if (a.parentId) continue
     const t = out.find(k => k.id === a.id)
-    if (!t) out.push({ id: a.id, title: a.description || 'Thread', status: a.status, isResolved: false, line: '', at: now })
-    else if (t.status !== a.status) {
+    if (!t) {
+      out.push({ id: a.id, title: a.description || 'Thread', name: a.name, status: a.status, isResolved: false, line: '', at: now })
+      continue
+    }
+    t.name = a.name
+    if (t.status !== a.status) {
       t.status = a.status
       t.at = now
     }

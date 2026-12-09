@@ -239,3 +239,46 @@ test('blank steer is not sent', async ($, on) => {
   expect(sent).toHaveLength(0)
 })
 
+
+const BAND = {
+  plugin: 'threads',
+  surface: 'terminal',
+  component: 'AbovePrompt',
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 40, bodyColumns: 80, scroll: { offset: 0, bodyRows: 40 }, view: {} },
+} as const
+
+test('band shows counts', async ($, on) => {
+  const work = (id: string, status: string) => ({ ...login, id, description: `Task ${id}`, status })
+  const live = [work('w1', 'running'), work('w2', 'running'), work('w3', 'running'), ...['i1', 'i2', 'i3', 'i4', 'i5'].map(id => work(id, 'completed'))]
+  const { tick } = await start($, on, [], live)
+  await tick()
+  const ui = await $.ui.mount(BAND as any)
+  expect(await ui.find({ type: 'Text', text: /⟳ 3 working · 5 idle/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('band leaves out a zero count and resolved threads', async ($, on) => {
+  const { tick } = await start($, on, [], [login, { ...login, id: 'a2', description: 'Add a dark theme' }])
+  await tick()
+  await $.tool.call(resolveCall({ thread: 'a2' }) as any)
+  const ui = await $.ui.mount(BAND as any)
+  expect(await ui.find({ type: 'Text', text: /⟳ 1 idle$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('no band without threads', async ($, on) => {
+  const { tick } = await start($, on, [], [])
+  await tick()
+  const ui = await $.ui.mount(BAND as any)
+  expect(await ui.find({ text: /⟳/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('no band when off', async ($, on) => {
+  const { tick } = await start($, on, [], [login])
+  await tick()
+  await off($)
+  const ui = await $.ui.mount(BAND as any)
+  expect(await ui.find({ text: /⟳/ })).toBeUndefined()
+  await ui.unmount()
+})

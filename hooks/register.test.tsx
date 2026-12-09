@@ -239,7 +239,6 @@ test('blank steer is not sent', async ($, on) => {
   expect(sent).toHaveLength(0)
 })
 
-
 const BAND = {
   plugin: 'threads',
   surface: 'terminal',

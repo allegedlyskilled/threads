@@ -30,7 +30,7 @@ The band above the prompt shows a count of your threads, such as `⟳ 3 working 
 `/threads` opens the pane. It docks beside the transcript when the terminal is at least 110 columns wide, and opens full screen when it's narrower.
 
 - **List**: threads grouped as Working, Idle and Resolved, newest first, each with its latest status line and age.
-- **Thread**: what you and the thread have said, a Resolve or Reopen button, and a box to send it a message. A message you send there goes to the thread as it is, so you can steer work that is under way.
+- **Thread**: what you and the thread have said, a Resolve or Reopen button, and a box to send it a message. A message you send there goes straight to the thread, so you can steer work that is under way.
 
 Escape goes back from a thread to the list, and closes the pane from the list.
 

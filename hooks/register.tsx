@@ -192,6 +192,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || !(await read($, isOn))) return next(e)
     const list = await read($, threads)
+    // slice(0, 2) is working and idle only.
     const counts = GROUPS.slice(0, 2).map(([g]) => [g, list.filter(t => groupOf(t) === g).length] as const).filter(([, n]) => n > 0)
     if (counts.length === 0) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)

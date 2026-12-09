@@ -15,6 +15,9 @@ declare module 'claude-code' {
     threads: {
       isOn: boolean
       threads: Thread[]
+      picked: string | null
+      transcript: { role: 'user' | 'assistant'; text: string }[]
+      draft: string
     }
   }
 }

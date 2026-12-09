@@ -1,11 +1,27 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Thread } from '../types'
-import { COORDINATOR, merge, statusLine } from './model'
+import type { Group, Thread } from '../types'
+import { age, COORDINATOR, groupOf, merge, statusLine } from './model'
 
 const isOn = atom({ plugin: 'threads', key: 'isOn' } as const, true)
 export const threads = atom({ plugin: 'threads', key: 'threads' } as const, [] as Thread[])
+// The thread open in the pane, its user and assistant text, and the steer box's text.
+export const picked = atom({ plugin: 'threads', key: 'picked' } as const, null as string | null)
+const transcript = atom({ plugin: 'threads', key: 'transcript' } as const, [] as { role: 'user' | 'assistant'; text: string }[])
+const draft = atom({ plugin: 'threads', key: 'draft' } as const, '')
+
+const PANE = 'threads'
+// Below this many terminal columns the pane can't dock beside the transcript, so it opens full screen.
+const DOCK_COLUMNS = 110
+const STEER = 'From the person, typed into the threads pane:\n\n'
+const GROUPS: [Group, string][] = [
+  ['working', 'Working'],
+  ['idle', 'Idle'],
+  ['resolved', 'Resolved'],
+]
+// Where the surface last seated the pane.
+let seat = 'none'
 
 const RESOLVE = 'mcp__threads__resolve_thread'
 const RESOLVE_SPEC = {
@@ -34,6 +50,63 @@ export async function refresh($: EngineInterface): Promise<void> {
   }
   // Merges again onto what stands now, so a resolve that landed meanwhile is kept.
   await update($, threads, cur => merge(cur, live, now).map(t => (t.id in lines ? { ...t, line: lines[t.id]! } : t)))
+  const id = await read($, picked)
+  if (id !== null) await loadTranscript($, id)
+}
+
+async function loadTranscript($: EngineInterface, id: string): Promise<void> {
+  const rows = await $.session.messages({ agentId: id })
+  const said = Array.isArray(rows) ? rows.filter(m => m.text).map(m => ({ role: m.role, text: m.text })) : []
+  // The person may have moved to another thread while this read.
+  if ((await read($, picked)) !== id) return
+  const before = (await read($, transcript)).length
+  await update($, transcript, () => said)
+  if (said.length > before) await $.ui.scroll({ in: PANE, to: 'end' }).catch(() => undefined)
+}
+
+// Display order: Working, Idle, Resolved, newest first in each.
+function ordered(list: Thread[]): Thread[] {
+  return GROUPS.flatMap(([g]) => list.filter(t => groupOf(t) === g).sort((a, b) => b.at - a.at))
+}
+
+export async function openThreads($: EngineInterface, isFull = false): Promise<boolean> {
+  await update($, picked, () => null)
+  seat = 'none'
+  const { isPlaced } = await $.ui.open({
+    id: PANE,
+    title: 'Threads',
+    focus: true,
+    backgroundColor: 'transparent',
+    rows: 30,
+    ...(isFull ? { placement: 'full' as const } : {}),
+  })
+  const first = ordered(await read($, threads))[0]
+  if (first) await $.ui.focus({ requestId: PANE, key: `row:${first.id}` }).catch(() => undefined)
+  return isPlaced
+}
+
+// Opens a thread in the pane, or with null goes back to the list.
+async function pick($: EngineInterface, id: string | null): Promise<void> {
+  const from = await read($, picked)
+  await update($, picked, () => id)
+  await update($, transcript, () => [])
+  await update($, draft, () => '')
+  if (id === null) {
+    if (from) await $.ui.focus({ requestId: PANE, key: `row:${from}` }).catch(() => undefined)
+    return
+  }
+  await $.ui.focus({ requestId: PANE, key: 'steer' }).catch(() => undefined)
+  await loadTranscript($, id)
+}
+
+async function steer($: EngineInterface, text: string): Promise<void> {
+  const id = await read($, picked)
+  if (id === null || !text.trim()) return
+  const r = await $.session.send({ to: { agentId: id }, text: STEER + text })
+  // Kept in the box when it didn't go, so nothing typed is lost.
+  if (!r.isDelivered) return void $.ui.toast(`Not sent: ${r.reason}`)
+  await update($, draft, () => '')
+  await refresh($)
 }
 
 export async function resolve($: EngineInterface, id: string, isResolved: boolean): Promise<void> {
@@ -57,7 +130,7 @@ const isMainWrite = (e: { agentId?: string; tool: string }) => e.agentId === und
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'threads', description: 'Route work to background threads: /threads on or off' })
+    await $.command.register({ name: 'threads', description: 'Show the background threads; /threads on or off routes work to them' })
     $.clock.every(2000, () => void refresh($).catch(() => undefined))
     await $.tool.register(RESOLVE_SPEC)
     return next(e)
@@ -100,8 +173,85 @@ export const register: Register = on => {
       await update($, isOn, () => true)
       return { text: 'Threads on.' }
     }
-    // shortcut: no pane yet, Task 4 opens it here.
-    if (arg === '') return { text: '' }
+    if (arg === '') {
+      const isPlaced = await openThreads($, e.presentation.columns < DOCK_COLUMNS)
+      return { text: isPlaced ? '' : 'Threads is open but this surface is not showing it right now.' }
+    }
     return { text: 'Usage: /threads [on|off]' }
+  })
+
+  // Escape steps back from a thread to the list, and from the list closes the pane.
+  on('ui.key', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    if (e.key !== 'escape' || e.ctrl || e.meta) return next(e)
+    if ((await read($, picked)) !== null) await pick($, null)
+    else await $.ui.close({ id: PANE })
+    return {}
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    // Full, then inline with nothing asking the person: they pressed Esc, which the surface keeps
+    // to leave full screen. Docked, then inline: the window got too narrow. Either way it closes
+    // rather than squeezing above the prompt.
+    const isLeft = seat === 'full' && e.props.placement === 'inline' && !e.props.isPromptCovered
+    if (isLeft || (seat === 'dock' && e.props.placement === 'inline')) void $.ui.close({ id: PANE }).catch(() => undefined)
+    seat = e.props.placement
+    const { Box, Button, Input, Text } = $.ui.resolve(e)
+    const list = await read($, threads)
+    const id = await read($, picked)
+    const t = list.find(k => k.id === id)
+
+    if (!t) {
+      if (list.length === 0) return <Text dimColor>No threads yet. Work you ask for starts one.</Text>
+      const now = await $.clock.now()
+      const shown = ordered(list)
+      return (
+        <Box flexDirection="column">
+          {GROUPS.flatMap(([g, name]) => {
+            const rows = shown.filter(k => groupOf(k) === g)
+            if (rows.length === 0) return []
+            return [
+              <Box key={g} flexDirection="column" marginBottom={1}>
+                <Text bold>{`${name} · ${rows.length}`}</Text>
+                {rows.map(k => (
+                  <Button key={`row:${k.id}`} plain onPress={() => pick($, k.id)}>
+                    <Text wrap="truncate-end">
+                      {k.title}
+                      <Text dimColor>{`  ${k.line ? `${k.line}  ` : ''}${age(now - k.at)}`}</Text>
+                    </Text>
+                  </Button>
+                ))}
+              </Box>,
+            ]
+          })}
+        </Box>
+      )
+    }
+
+    const said = await read($, transcript)
+    return (
+      <Box flexDirection="column">
+        <Box gap={2}>
+          <Button key="back" plain dimColor label="‹ Back" onPress={() => pick($, null)} />
+          <Text bold wrap="truncate-end">{t.title}</Text>
+          <Button key="resolve" label={t.isResolved ? 'Reopen' : 'Resolve'} onPress={() => resolve($, t.id, !t.isResolved)} />
+        </Box>
+        <Box overflowY="scroll" flexDirection="column">
+          {said.length === 0 && <Text dimColor>Nothing said yet.</Text>}
+          {said.map((m, i) => (
+            <Box key={`said-${i}`} marginTop={1}>
+              <Text wrap="wrap" dimColor={m.role === 'user'}>{m.role === 'user' ? `› ${m.text}` : m.text}</Text>
+            </Box>
+          ))}
+        </Box>
+        <Input
+          key="steer"
+          placeholder="Message this thread"
+          value={await read($, draft)}
+          submitLabel="send"
+          onInput={text => void update($, draft, () => text)}
+          onSubmit={text => steer($, text)}
+        />
+      </Box>
+    )
   })
 }

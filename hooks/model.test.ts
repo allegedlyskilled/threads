@@ -1,6 +1,13 @@
 import { expect, test } from 'claude-code/testing'
 
-import { groupOf, merge, statusLine } from './model'
+import { age, groupOf, merge, statusLine } from './model'
+
+test('age', () => {
+  expect(age(59_000)).toBe('now')
+  expect(age(4 * 60_000)).toBe('4m')
+  expect(age(2 * 3_600_000 + 1)).toBe('2h')
+  expect(age(30 * 3_600_000)).toBe('1d')
+})
 
 test('groupOf', () => {
   const t = { id: 'a', title: 'x', isResolved: false, line: '', at: 0 }

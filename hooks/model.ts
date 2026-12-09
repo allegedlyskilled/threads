@@ -21,6 +21,14 @@ export function statusLine(text: string, max = 80): string {
   return line.length > max ? line.slice(0, max - 1) + '…' : line
 }
 
+export function age(ms: number): string {
+  const m = Math.floor(ms / 60_000)
+  if (m < 1) return 'now'
+  if (m < 60) return `${m}m`
+  if (m < 1440) return `${Math.floor(m / 60)}h`
+  return `${Math.floor(m / 1440)}d`
+}
+
 export function merge(known: Thread[], live: AgentInfo[], now: number): Thread[] {
   const out = known.map(t => ({ ...t }))
   for (const a of live) {

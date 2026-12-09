@@ -5,8 +5,8 @@ import { COORDINATOR } from './model'
 
 // Stubs the engine under the mod's hooks; `reached` collects the tool calls that got past them.
 // `live` is what agent.list answers; `said` maps an agent id to its last assistant text.
-// `tick()` runs one 2 s poll; `saved()` is the threads atom as last written.
-async function start($: any, on: any, reached: any[] = [], live: any[] = [], said: Record<string, string> = {}) {
+// `tick()` runs one 2 s poll; `saved()` is the threads atom as last written; `sent` collects session.send calls.
+async function start($: any, on: any, reached: any[] = [], live: any[] = [], said: Record<string, string> = {}, sent: any[] = []) {
   const clock = mock.clock(on)
   let threads: Thread[] = []
   on('state.set', (_: unknown, e: { key: string; value: unknown }, next: any) => {
@@ -17,9 +17,20 @@ async function start($: any, on: any, reached: any[] = [], live: any[] = [], sai
   on('tool.register', (_: unknown, e: { name: string }) => ({ value: { tool: `mcp__threads__${e.name}` } }))
   on('agent.list', () => ({ value: live }))
   on('session.messages', (_: unknown, e: { agentId: string }) => ({
-    value: [{ role: 'assistant', text: said[e.agentId] ?? '', toolUses: [] }],
+    value: [
+      { role: 'user', text: 'Start on it', toolUses: [] },
+      { role: 'assistant', text: said[e.agentId] ?? '', toolUses: [] },
+      { role: 'assistant', text: '', toolUses: [{ name: 'Read' }] },
+    ],
   }))
-  on('session.send', () => ({ isDelivered: true }))
+  on('session.send', (_: unknown, e: unknown) => {
+    sent.push(e)
+    return { isDelivered: true }
+  })
+  on('ui.open', () => ({ isPlaced: true }))
+  on('ui.close', () => ({}))
+  on('ui.focus', () => ({}))
+  on('ui.scroll', () => ({}))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('prompt.submit', (_: unknown, e: { text: string; context?: string[] }) => ({ text: e.text, context: e.context }))
   on('tool.call', (_: unknown, e: unknown) => {
@@ -167,5 +178,64 @@ test('messaging a resolved thread by name reopens it', async ($, on) => {
 
   await $.session.send({ to: 'login-fixer', text: 'Also the signup form' } as any)
   expect(saved()[0]!.isResolved).toBe(false)
+})
+
+const PANE = {
+  plugin: 'threads',
+  surface: 'terminal',
+  component: 'Pane',
+  requestId: 'threads',
+  props: { title: 'Threads', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+} as const
+
+test('pane groups threads', async ($, on) => {
+  const { tick } = await start($, on, [], [{ ...login, status: 'running' }, { ...login, id: 'a2', description: 'Add a dark theme' }])
+  await tick()
+  await $.tool.call(resolveCall({ thread: 'a2' }) as any)
+  const ui = await $.ui.mount(PANE as any)
+
+  expect(await ui.find({ type: 'Text', text: /Working · 1/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Resolved · 1/ })).toBeDefined()
+  expect(await ui.find({ text: /Idle/ })).toBeUndefined()
+})
+
+test('steer sends to the open thread', async ($, on) => {
+  const sent: any[] = []
+  const { tick } = await start($, on, [], [login], { a1: 'Fixed the login form.' }, sent)
+  await tick()
+  const ui = await $.ui.mount(PANE as any)
+  await ui.press({ key: 'row:a1' })
+  expect(await ui.find({ type: 'Text', text: /Start on it/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Fixed the login form\./ })).toBeDefined()
+
+  await ui.input({ key: 'steer', text: 'Use the blue one' })
+  expect(sent).toHaveLength(1)
+  // The engine hands session.send hooks `{ agentId }` spelled as the id string.
+  expect(sent[0].to).toBe('a1')
+  expect(sent[0].text).toMatch(/Use the blue one$/)
+})
+
+test('the thread view resolves and reopens', async ($, on) => {
+  const { tick, saved } = await start($, on, [], [login])
+  await tick()
+  const ui = await $.ui.mount(PANE as any)
+  await ui.press({ key: 'row:a1' })
+  await ui.press({ key: 'resolve' })
+  expect(saved()[0]!.isResolved).toBe(true)
+  expect((await ui.find({ key: 'resolve' }))?.text).toBe('Reopen')
+
+  await ui.press({ key: 'back' })
+  expect(await ui.find({ type: 'Text', text: /Resolved · 1/ })).toBeDefined()
+})
+
+test('blank steer is not sent', async ($, on) => {
+  const sent: any[] = []
+  const { tick } = await start($, on, [], [login], {}, sent)
+  await tick()
+  const ui = await $.ui.mount(PANE as any)
+  await ui.press({ key: 'row:a1' })
+  await ui.input({ key: 'steer', text: '   ' })
+
+  expect(sent).toHaveLength(0)
 })
 

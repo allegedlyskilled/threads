@@ -212,6 +212,8 @@ test('typing /threads suggests on and off', async ($, on) => {
     { text: 'off', description: 'plain Claude Code' },
   ])
   expect(one.suggestions.map((s: any) => s.text)).toEqual(['off'])
+  const taken: any = await ($ as any).prompt.autocomplete(typing('/threads on') as any)
+  expect(taken.suggestions).toEqual([])
 })
 
 test('other tokens pass through untouched', async ($, on) => {

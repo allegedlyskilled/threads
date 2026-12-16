@@ -109,8 +109,8 @@ const ARGS = [
 ]
 
 // What the main chat still needs under strict, whatever these tools say about being read-only:
-// routing, stopping or reading a thread, loading a deferred tool, asking the person, its task list.
-const ROUTING = ['Agent', 'SendMessage', 'TaskStop', 'TaskOutput', 'ToolSearch', 'AskUserQuestion', 'TodoWrite', 'Skill']
+// routing, stopping a thread, loading a deferred tool, asking the person, its task list, plan mode.
+const ROUTING = ['Agent', 'SendMessage', 'TaskStop', 'ToolSearch', 'AskUserQuestion', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'Skill', 'EnterPlanMode', 'ExitPlanMode']
 const DENY = 'threads: strict mode keeps changes out of the main chat. Start a thread with the Agent tool, or send this to the thread already on it with SendMessage. If the person wants the main chat to make the change itself, tell them /threads off allows that.'
 // Only the main-loop model's own call: the engine raises it; another plugin's call or query names that plugin.
 // A tool that can't say it is read-only counts as one that changes something.
@@ -138,7 +138,7 @@ export const register: Register = (on, options) => {
   on('prompt.autocomplete', async ($, e, next) => {
     if (!/^\s*\/threads\s+$/.test(e.text.slice(0, e.start))) return next(e)
     const r = await next(e)
-    return { suggestions: [...r.suggestions, ...ARGS.filter(a => a.text.startsWith(e.token))] }
+    return { suggestions: [...r.suggestions, ...ARGS.filter(a => a.text.startsWith(e.token) && a.text !== e.token)] }
   })
 
   // Every agent the main chat starts runs in the background, so the chat stays free. Teammates,

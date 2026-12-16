@@ -153,6 +153,17 @@ export const register: Register = on => {
     return { result: `${isResolved ? 'Resolved' : 'Reopened'} "${t.title}".` }
   })
 
+  // A run that finished and reported to the main chat is done; a failed or stopped one stays idle.
+  // The refresh first, since a report can land before the poll has seen the agent.
+  on('agent.report', async ($, e, next) => {
+    const r = await next(e)
+    if (e.parentAgentId === undefined && e.status === 'completed') {
+      await refresh($)
+      await resolve($, e.agentId, true)
+    }
+    return r
+  }).catch(($, e, next) => next(e))
+
   // A SendMessage to a resolved thread puts it back to work, so it reopens.
   on('session.send', async ($, e, next) => {
     const hit = (await read($, threads)).filter(k => k.isResolved && (k.id === e.to || k.name === e.to))

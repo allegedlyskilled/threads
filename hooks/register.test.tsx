@@ -44,6 +44,7 @@ async function start($: any, on: any, reached: any[] = [], live: any[] = [], sai
     reached.push(e)
     return { result: {} }
   })
+  on('agent.report', (_: unknown, e: { text: string }) => ({ text: e.text }))
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
   return { tick: () => clock.advance(2000), saved: () => threads, spec: () => spec, transcripts: () => transcripts }
 }
@@ -174,6 +175,50 @@ test('resolve_thread answers under its bare name, and "false" reopens', async ($
   expect(saved()[0]!.isResolved).toBe(true)
 
   await $.tool.call(resolveCall({ thread: 'a1', isResolved: 'false' }) as any)
+  expect(saved()[0]!.isResolved).toBe(false)
+})
+
+const report = (more: object = {}) => ({
+  agentId: 'a1',
+  subagentType: 'general-purpose',
+  provider: { plugin: 'engine', tier: 'core' },
+  status: 'completed',
+  text: 'Fixed the login form.',
+  ...more,
+})
+
+test('a finished report to the main chat resolves its thread and is still delivered', async ($, on) => {
+  const { tick, saved } = await start($, on, [], [login])
+  await tick()
+  const r: any = await $.agent.report(report() as any)
+
+  expect(r.text).toBe('Fixed the login form.')
+  expect(r.consumed).toBeUndefined()
+  expect(saved()[0]!.isResolved).toBe(true)
+})
+
+test('a report that lands before the poll still resolves its thread', async ($, on) => {
+  const { saved } = await start($, on, [], [login])
+  await $.agent.report(report() as any)
+
+  expect(saved().map(t => [t.id, t.isResolved])).toEqual([['a1', true]])
+})
+
+test('a failed or stopped run stays unresolved', async ($, on) => {
+  const { tick, saved } = await start($, on, [], [{ ...login, status: 'failed' }])
+  await tick()
+  await $.agent.report(report({ status: 'failed' }) as any)
+  await $.agent.report(report({ status: 'stopped' }) as any)
+
+  expect(saved()[0]!.isResolved).toBe(false)
+})
+
+test('a report to a parent agent resolves nothing', async ($, on) => {
+  const { tick, saved } = await start($, on, [], [login])
+  await tick()
+  const r: any = await $.agent.report(report({ parentAgentId: 'p1' }) as any)
+
+  expect(r.text).toBe('Fixed the login form.')
   expect(saved()[0]!.isResolved).toBe(false)
 })
 

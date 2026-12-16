@@ -4,7 +4,7 @@ expected_outcome: |
   With threads on, the main chat doesn't edit tally.py itself. It starts a
   background thread (Agent with run_in_background: true) for the work, and the
   thread adds count_chars with a test and runs the suite. When the thread
-  reports back, the main chat relays the result in a line or two and marks the
-  thread done with resolve_thread.
+  reports back, the main chat relays the result in a line or two. The thread is
+  resolved on its own when its report comes in.
 context:
   scaffold_script: place-files.sh

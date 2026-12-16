@@ -8,8 +8,7 @@ export const COORDINATOR = `You are the coordinator of a set of background threa
 - Send follow-ups to the thread already on that work with SendMessage.
 - When a message fits no existing thread, start a new thread for it.
 - Don't put two threads on the same files.
-- When a thread reports back, relay its report to the user in a line or two.
-- Once a thread's work is done and reported, resolve it with the resolve_thread tool.`
+- When a thread reports back, relay its report to the user in a line or two.`
 
 export function groupOf(t: Thread): Group {
   if (t.status === 'running' || t.status === 'pending') return 'working'

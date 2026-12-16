@@ -104,7 +104,7 @@ export async function resolve($: EngineInterface, id: string, isResolved: boolea
 }
 
 const BLOCKED = ['Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell']
-const DENY = 'threads: the main chat routes work and does not change files. Start a thread with the Agent tool (run_in_background: true), or send this to the thread already on it with SendMessage. If the person wants the main chat to make the change itself, tell them /threads off allows that.'
+const DENY = 'threads: the main chat routes work and does not change files. Start a thread with the Agent tool, or send this to the thread already on it with SendMessage. If the person wants the main chat to make the change itself, tell them /threads off allows that.'
 // Only the main-loop model's own call: the engine raises it; another plugin's `$.tool.call` names that plugin.
 const isMainWrite = (e: { agentId?: string; tool: string }, next: { origin?: { plugin?: string } }) =>
   e.agentId === undefined && BLOCKED.includes(e.tool) && (typeof next.origin?.plugin !== 'string' || next.origin.plugin === 'engine')
@@ -115,6 +115,14 @@ export const register: Register = on => {
     $.clock.every(2000, () => void refresh($).catch(() => undefined))
     return next(e)
   })
+
+  // Every agent the main chat starts runs in the background, so the chat stays free. Teammates,
+  // workflow agents, forks and resumes take no `background` rewrite.
+  on('agent.spawn', async ($, e, next) => {
+    const isOurs = e.parentAgentId === undefined && !e.isTeammate && !e.workflow && !e.fork && !e.resume
+    if (!isOurs || e.background || !(await read($, isOn))) return next(e)
+    return next({ ...e, background: true })
+  }).catch(($, e, next) => next(e))
 
   // A run that finished and reported to the main chat is done; a failed or stopped one stays idle.
   // The refresh first, since a report can land before the poll has seen the agent.

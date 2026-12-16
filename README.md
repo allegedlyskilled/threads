@@ -13,7 +13,7 @@ A Claude Code mod that keeps the main chat free. The main chat hands each piece 
 
 On each prompt you type, threads adds a short instruction for Claude: route the work to a background agent instead of doing it in the main chat. Ask for two unrelated things ("Fix the login form", "Add a dark theme") and you get two threads. A follow-up on something a thread already handles goes to that thread, not a new one.
 
-A thread is resolved on its own once its report reaches the main chat. A run that failed or was stopped stays idle, so you can look at it. The pane's Resolve button resolves or reopens a thread by hand, and if you message a resolved thread again, by its id or name, it reopens. Slash commands and notes you don't see are left as they are.
+Every agent the main chat starts runs in the background, whether or not Claude asked for that, so the chat is never held up waiting for one. A thread is resolved on its own once its report reaches the main chat. A run that failed or was stopped stays idle, so you can look at it. The pane's Resolve button resolves or reopens a thread by hand, and if you message a resolved thread again, by its id or name, it reopens. Slash commands and notes you don't see are left as they are.
 
 ## The write block
 

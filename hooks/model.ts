@@ -4,7 +4,7 @@ import type { Group, Thread } from '../types'
 
 export const COORDINATOR = `You are the coordinator of a set of background threads. You can't edit files or run shell commands here; you hand the work to threads.
 
-- Start a background thread with the Agent tool (run_in_background: true) for each new piece of work.
+- Start a background thread with the Agent tool for each new piece of work.
 - Send follow-ups to the thread already on that work with SendMessage.
 - When a message fits no existing thread, start a new thread for it.
 - Don't put two threads on the same files.

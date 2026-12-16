@@ -6,8 +6,8 @@ import { COORDINATOR } from './model'
 // Stubs the engine under the mod's hooks; `reached` collects the tool calls that got past them.
 // `live` is what agent.list answers; `said` maps an agent id to its last assistant text.
 // `tick()` runs one 2 s poll; `saved()` is the threads atom as last written; `sent` collects session.send calls.
-// `transcripts()` counts transcript writes.
-async function start($: any, on: any, reached: any[] = [], live: any[] = [], said: Record<string, string> = {}, sent: any[] = []) {
+// `transcripts()` counts transcript writes; `spawned` collects agent.spawn calls as they reach the engine.
+async function start($: any, on: any, reached: any[] = [], live: any[] = [], said: Record<string, string> = {}, sent: any[] = [], spawned: any[] = []) {
   const clock = mock.clock(on)
   let threads: Thread[] = []
   let transcripts = 0
@@ -40,6 +40,10 @@ async function start($: any, on: any, reached: any[] = [], live: any[] = [], sai
     return { result: {} }
   })
   on('agent.report', (_: unknown, e: { text: string }) => ({ text: e.text }))
+  on('agent.spawn', (_: unknown, e: unknown) => {
+    spawned.push(e)
+    return { model: 'm', agentId: 'a9' }
+  })
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
   return { tick: () => clock.advance(2000), saved: () => threads, transcripts: () => transcripts }
 }
@@ -93,7 +97,7 @@ test('threads and read-only tools pass', async ($, on) => {
   await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a' } as any)
   await $.tool.call({ tool: 'Read', file_path: '/w/a.ts' } as any)
   await $.tool.call({ tool: 'Grep', pattern: 'x' } as any)
-  await $.tool.call({ tool: 'Agent', description: 'Fix the login form', prompt: 'Fix it', run_in_background: true } as any)
+  await $.tool.call({ tool: 'Agent', description: 'Fix the login form', prompt: 'Fix it' } as any)
   await $.tool.call({ tool: 'SendMessage', to: 'a', message: 'Also the signup form' } as any)
 
   expect(reached.map(c => c.tool)).toEqual(['Bash', 'Read', 'Grep', 'Agent', 'SendMessage'])
@@ -107,6 +111,43 @@ test('off lifts the block', async ($, on) => {
 
   expect(r.deny).toBeUndefined()
   expect(reached.map(c => c.tool)).toEqual(['Edit'])
+})
+
+const spawn = (more: object = {}) => ({
+  tool_use_id: 't1',
+  prompt: 'Fix the login form',
+  description: 'Fix the login form',
+  subagentType: 'general-purpose',
+  provider: { plugin: 'engine', tier: 'core' },
+  parentModel: 'm',
+  background: false,
+  fork: false,
+  ...more,
+})
+
+test('the main chat starts every agent in the background', async ($, on) => {
+  const spawned: any[] = []
+  await start($, on, [], [], {}, [], spawned)
+  await $.agent.spawn(spawn() as any)
+
+  expect(spawned.map(s => s.background)).toEqual([true])
+})
+
+test('nested, forked, teammate, workflow and resumed spawns are left alone, and so is everything when off', async ($, on) => {
+  const spawned: any[] = []
+  await start($, on, [], [], {}, [], spawned)
+  for (const more of [
+    { parentAgentId: 'a1' },
+    { fork: true },
+    { isTeammate: true },
+    { workflow: { runId: 'wf_1', agentIndex: 1 } },
+    { resume: { agentId: 'a1' } },
+  ])
+    await $.agent.spawn(spawn(more) as any)
+  await off($)
+  await $.agent.spawn(spawn() as any)
+
+  expect(spawned.map(s => s.background)).toEqual([false, false, false, false, false, false])
 })
 
 const login = { id: 'a1', description: 'Fix the login form', type: 'general-purpose', status: 'completed' }

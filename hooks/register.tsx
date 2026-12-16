@@ -23,22 +23,6 @@ const GROUPS: [Group, string][] = [
 // Where the surface last seated the pane, or 'closed' once it closed.
 let seat = 'none'
 
-// The engine resolves the name as `mcp__threads__resolve_thread` or, where it leaves the name to plugins, bare.
-const RESOLVE = /^(mcp__threads__)?resolve_thread$/
-const RESOLVE_SPEC = {
-  name: 'resolve_thread',
-  description: 'Mark a background thread resolved once its work is done and you have reported it to the user.',
-  isDeferred: false,
-  inputSchema: {
-    type: 'object',
-    properties: {
-      thread: { type: 'string', description: "The thread's agent id or its title." },
-      isResolved: { type: 'boolean', description: 'false reopens the thread. Defaults to true.' },
-    },
-    required: ['thread'],
-  },
-} as const
-
 export async function refresh($: EngineInterface): Promise<void> {
   const live = await $.agent.list()
   const now = await $.clock.now()
@@ -119,17 +103,6 @@ export async function resolve($: EngineInterface, id: string, isResolved: boolea
   await update($, threads, cur => cur.map(t => (t.id === id ? { ...t, isResolved } : t)))
 }
 
-// Exact id first, then a case-insensitive title; a string is the error to give back.
-function find(list: Thread[], key: string): Thread | string {
-  const byId = list.find(t => t.id === key)
-  if (byId) return byId
-  const named = list.filter(t => t.title.toLowerCase() === key.trim().toLowerCase())
-  if (named.length === 1) return named[0]!
-  if (named.length > 1) return `More than one thread is titled "${key}": use its id (${named.map(t => t.id).join(', ')}).`
-  const known = list.map(t => t.title).join(', ') || 'none yet'
-  return `No thread "${key}". Known threads: ${known}.`
-}
-
 const BLOCKED = ['Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell']
 const DENY = 'threads: the main chat routes work and does not change files. Start a thread with the Agent tool (run_in_background: true), or send this to the thread already on it with SendMessage. If the person wants the main chat to make the change itself, tell them /threads off allows that.'
 // Only the main-loop model's own call: the engine raises it; another plugin's `$.tool.call` names that plugin.
@@ -140,17 +113,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'threads', description: 'Show the background threads; /threads on or off routes work to them' })
     $.clock.every(2000, () => void refresh($).catch(() => undefined))
-    await $.tool.register(RESOLVE_SPEC)
     return next(e)
-  })
-
-  on('tool.call', { tool: RESOLVE }, async ($, e) => {
-    const { thread, isResolved: raw } = e as unknown as { thread: string; isResolved?: boolean | string }
-    const isResolved = !(raw === false || raw === 'false')
-    const t = find(await read($, threads), String(thread ?? ''))
-    if (typeof t === 'string') return { deny: t }
-    await resolve($, t.id, isResolved)
-    return { result: `${isResolved ? 'Resolved' : 'Reopened'} "${t.title}".` }
   })
 
   // A run that finished and reported to the main chat is done; a failed or stopped one stays idle.

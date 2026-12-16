@@ -6,11 +6,10 @@ import { COORDINATOR } from './model'
 // Stubs the engine under the mod's hooks; `reached` collects the tool calls that got past them.
 // `live` is what agent.list answers; `said` maps an agent id to its last assistant text.
 // `tick()` runs one 2 s poll; `saved()` is the threads atom as last written; `sent` collects session.send calls.
-// `spec()` is the tool spec the mod registered; `transcripts()` counts transcript writes.
+// `transcripts()` counts transcript writes.
 async function start($: any, on: any, reached: any[] = [], live: any[] = [], said: Record<string, string> = {}, sent: any[] = []) {
   const clock = mock.clock(on)
   let threads: Thread[] = []
-  let spec: any
   let transcripts = 0
   on('state.set', (_: unknown, e: { key: string; value: unknown }, next: any) => {
     if (e.key === 'threads') threads = e.value as Thread[]
@@ -18,10 +17,6 @@ async function start($: any, on: any, reached: any[] = [], live: any[] = [], sai
     return next(e)
   })
   on('command.register', () => ({ value: { command: 'threads' } }))
-  on('tool.register', (_: unknown, e: { name: string }) => {
-    spec = e
-    return { value: { tool: `mcp__threads__${e.name}` } }
-  })
   on('agent.list', () => ({ value: live }))
   on('session.messages', (_: unknown, e: { agentId: string }) => ({
     value: [
@@ -46,7 +41,7 @@ async function start($: any, on: any, reached: any[] = [], live: any[] = [], sai
   })
   on('agent.report', (_: unknown, e: { text: string }) => ({ text: e.text }))
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
-  return { tick: () => clock.advance(2000), saved: () => threads, spec: () => spec, transcripts: () => transcripts }
+  return { tick: () => clock.advance(2000), saved: () => threads, transcripts: () => transcripts }
 }
 
 const typed = (text: string, more: object = {}) => ({ text, wait: false, origin: { kind: 'composer' }, ...more })
@@ -115,7 +110,6 @@ test('off lifts the block', async ($, on) => {
 })
 
 const login = { id: 'a1', description: 'Fix the login form', type: 'general-purpose', status: 'completed' }
-const resolveCall = (input: object) => ({ tool: 'mcp__threads__resolve_thread', ...input })
 
 test('a main-loop background agent becomes a thread', async ($, on) => {
   const { tick, saved } = await start($, on, [], [login], { a1: '\nFixed the login form.\nDetails' })
@@ -141,41 +135,6 @@ test('nested agents are not threads', async ($, on) => {
   await tick()
 
   expect(saved().map(t => t.id)).toEqual(['a1'])
-})
-
-test('the orchestrator resolves a thread', async ($, on) => {
-  const reached: any[] = []
-  const { tick, saved } = await start($, on, reached, [login])
-  await tick()
-
-  const r: any = await $.tool.call(resolveCall({ thread: 'fix the LOGIN form' }) as any)
-  expect(r.result).toMatch(/Fix the login form/)
-  expect(saved()[0]!.isResolved).toBe(true)
-
-  await $.tool.call(resolveCall({ thread: 'a1', isResolved: false }) as any)
-  expect(saved()[0]!.isResolved).toBe(false)
-
-  const bad: any = await $.tool.call(resolveCall({ thread: 'nope' }) as any)
-  expect(bad.deny).toMatch(/Fix the login form/)
-  expect(reached).toHaveLength(0)
-})
-
-test('resolve_thread is listed up front and does not ask for a reopen', async ($, on) => {
-  const { spec } = await start($, on)
-
-  expect(spec().isDeferred).toBe(false)
-  expect(spec().description).not.toMatch(/reopen/i)
-})
-
-test('resolve_thread answers under its bare name, and "false" reopens', async ($, on) => {
-  const { tick, saved } = await start($, on, [], [login])
-  await tick()
-
-  await $.tool.call({ tool: 'resolve_thread', thread: 'a1' } as any)
-  expect(saved()[0]!.isResolved).toBe(true)
-
-  await $.tool.call(resolveCall({ thread: 'a1', isResolved: 'false' }) as any)
-  expect(saved()[0]!.isResolved).toBe(false)
 })
 
 const report = (more: object = {}) => ({
@@ -233,18 +192,10 @@ test('a running thread keeps its status line current', async ($, on) => {
   expect(saved()[0]!.line).toBe('Fixing the submit button.')
 })
 
-test('a shared title is ambiguous', async ($, on) => {
-  const { tick } = await start($, on, [], [login, { ...login, id: 'a2' }])
-  await tick()
-
-  const r: any = await $.tool.call(resolveCall({ thread: 'Fix the login form' }) as any)
-  expect(r.deny).toMatch(/a1, a2/)
-})
-
 test('messaging a resolved thread reopens it', async ($, on) => {
   const { tick, saved } = await start($, on, [], [login])
   await tick()
-  await $.tool.call(resolveCall({ thread: 'a1' }) as any)
+  await $.agent.report(report() as any)
   expect(saved()[0]!.isResolved).toBe(true)
 
   await $.session.send({ to: 'a1', text: 'Also the signup form' } as any)
@@ -254,7 +205,7 @@ test('messaging a resolved thread reopens it', async ($, on) => {
 test('messaging a resolved thread by name reopens it', async ($, on) => {
   const { tick, saved } = await start($, on, [], [{ ...login, name: 'login-fixer' }])
   await tick()
-  await $.tool.call(resolveCall({ thread: 'a1' }) as any)
+  await $.agent.report(report() as any)
   expect(saved()[0]!.isResolved).toBe(true)
 
   await $.session.send({ to: 'login-fixer', text: 'Also the signup form' } as any)
@@ -272,7 +223,7 @@ const PANE = {
 test('pane groups threads', async ($, on) => {
   const { tick } = await start($, on, [], [{ ...login, status: 'running' }, { ...login, id: 'a2', description: 'Add a dark theme' }])
   await tick()
-  await $.tool.call(resolveCall({ thread: 'a2' }) as any)
+  await $.agent.report(report({ agentId: 'a2' }) as any)
   const ui = await $.ui.mount(PANE as any)
 
   expect(await ui.find({ type: 'Text', text: /Working · 1/ })).toBeDefined()
@@ -367,7 +318,7 @@ test('band shows counts', async ($, on) => {
 test('band leaves out a zero count and resolved threads', async ($, on) => {
   const { tick } = await start($, on, [], [login, { ...login, id: 'a2', description: 'Add a dark theme' }])
   await tick()
-  await $.tool.call(resolveCall({ thread: 'a2' }) as any)
+  await $.agent.report(report({ agentId: 'a2' }) as any)
   const ui = await $.ui.mount(BAND as any)
   expect(await ui.find({ type: 'Text', text: /⟳ 1 idle$/ })).toBeDefined()
   await ui.unmount()

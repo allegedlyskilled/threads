@@ -341,9 +341,36 @@ test('pane groups threads', async ($, on) => {
   await $.agent.report(report({ agentId: 'a2' }) as any)
   const ui = await $.ui.mount(PANE as any)
 
-  expect(await ui.find({ type: 'Text', text: /Working · 1/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Resolved · 1/ })).toBeDefined()
-  expect(await ui.find({ text: /Idle/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^WORKING 1$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^RESOLVED 1$/ })).toBeDefined()
+  expect(await ui.find({ text: /^IDLE/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /↑↓ move · enter open · esc close/ })).toBeDefined()
+})
+
+test('a row is two lines: mark, title and age, then the status line on its own', async ($, on) => {
+  const { tick } = await start($, on, [], [{ ...login, status: 'running' }], { a1: 'Reading the form.' })
+  await tick()
+  const ui = await $.ui.mount(PANE as any)
+  const row = await ui.find({ key: 'row:a1' })
+  expect(row?.props.label).toBe('Fix the login form')
+
+  const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+  expect(texts).toEqual(expect.arrayContaining(['●', 'Fix the login form', 'now', 'Reading the form.']))
+  // The title and the status line are separate Texts, so neither runs into the other.
+  expect(texts.some(t => t.includes('Fix the login form') && t.includes('Reading'))).toBe(false)
+})
+
+test('the list and the thread view draw on every surface', async ($, on) => {
+  const { tick } = await start($, on, [], [{ ...login, status: 'running' }], { a1: 'Reading the form.' })
+  await tick()
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile']) {
+    const ui = await $.ui.mount({ ...PANE, surface } as any)
+    await ui.drawn()
+    await ui.press({ key: 'row:a1' })
+    await ui.drawn()
+    await ui.press({ key: 'back' })
+    await ui.unmount()
+  }
 })
 
 test('steer sends to the open thread', async ($, on) => {
@@ -372,7 +399,7 @@ test('the thread view resolves and reopens', async ($, on) => {
   expect((await ui.find({ key: 'resolve' }))?.text).toBe('Reopen')
 
   await ui.press({ key: 'back' })
-  expect(await ui.find({ type: 'Text', text: /Resolved · 1/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^RESOLVED 1$/ })).toBeDefined()
 })
 
 test('/threads opens the pane with no output', async ($, on) => {

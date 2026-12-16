@@ -20,6 +20,8 @@ const GROUPS: [Group, string][] = [
   ['idle', 'Idle'],
   ['resolved', 'Resolved'],
 ]
+// Each group's status mark and its color.
+const MARKS = { working: ['●', 'warning'], idle: ['○', 'inactive'], resolved: ['✓', 'success'] } as const
 // Where the surface last seated the pane, or 'closed' once it closed.
 let seat = 'none'
 
@@ -249,30 +251,51 @@ export const register: Register = (on, options) => {
     const list = await read($, threads)
     const id = await read($, picked)
     const t = list.find(k => k.id === id)
+    if (list.length === 0) return <Text dimColor>No threads yet. Work you ask for starts one.</Text>
+    const now = await $.clock.now()
+    const heading = (k: Thread) => {
+      const [mark, color] = MARKS[groupOf(k)]
+      const isDone = k.isResolved
+      return (
+        <Box gap={1}>
+          <Text color={color} dimColor={isDone}>{mark}</Text>
+          <Box flexGrow={1} flexShrink={1}>
+            <Text bold dimColor={isDone} wrap="truncate-end">{k.title}</Text>
+          </Box>
+          <Box flexShrink={0}>
+            <Text dimColor>{age(now - k.at)}</Text>
+          </Box>
+        </Box>
+      )
+    }
 
     if (!t) {
-      if (list.length === 0) return <Text dimColor>No threads yet. Work you ask for starts one.</Text>
-      const now = await $.clock.now()
       const shown = ordered(list)
       return (
-        <Box flexDirection="column">
+        <Box flexDirection="column" gap={1}>
           {GROUPS.flatMap(([g, name]) => {
             const rows = shown.filter(k => groupOf(k) === g)
             if (rows.length === 0) return []
             return [
-              <Box key={g} flexDirection="column" marginBottom={1}>
-                <Text bold>{`${name} · ${rows.length}`}</Text>
+              <Box key={g} flexDirection="column" gap={1}>
+                <Text dimColor bold>{`${name.toUpperCase()} ${rows.length}`}</Text>
                 {rows.map(k => (
-                  <Button key={`row:${k.id}`} plain onPress={() => pick($, k.id)}>
-                    <Text wrap="truncate-end">
-                      {k.title}
-                      <Text dimColor>{`  ${k.line ? `${k.line}  ` : ''}${age(now - k.at)}`}</Text>
-                    </Text>
+                  // A Button holding a Box is a card: the terminal marks its focus with a bar at the left, not inverse.
+                  <Button key={`row:${k.id}`} plain label={k.title} onPress={() => pick($, k.id)}>
+                    <Box flexDirection="column">
+                      {heading(k)}
+                      {k.line && (
+                        <Box paddingLeft={2}>
+                          <Text dimColor wrap="truncate-end">{k.line}</Text>
+                        </Box>
+                      )}
+                    </Box>
                   </Button>
                 ))}
               </Box>,
             ]
           })}
+          <Text dimColor>↑↓ move · enter open · esc close</Text>
         </Box>
       )
     }
@@ -280,16 +303,25 @@ export const register: Register = (on, options) => {
     const said = await read($, transcript)
     return (
       <Box flexDirection="column">
-        <Box gap={2}>
+        <Box justifyContent="space-between">
           <Button key="back" plain dimColor label="‹ Back" onPress={() => pick($, null)} />
-          <Text bold wrap="truncate-end">{t.title}</Text>
-          <Button key="resolve" label={t.isResolved ? 'Reopen' : 'Resolve'} onPress={() => resolve($, t.id, !t.isResolved)} />
+          <Button key="resolve" plain dimColor label={t.isResolved ? 'Reopen' : 'Resolve'} onPress={() => resolve($, t.id, !t.isResolved)} />
         </Box>
+        <Box marginTop={1}>{heading(t)}</Box>
         <Box overflowY="scroll" flexDirection="column">
-          {said.length === 0 && <Text dimColor>Nothing said yet.</Text>}
+          {said.length === 0 && (
+            <Box marginTop={1}>
+              <Text dimColor>Nothing said yet.</Text>
+            </Box>
+          )}
           {said.map((m, i) => (
             <Box key={`said-${i}`} marginTop={1}>
-              <Text wrap="wrap" dimColor={m.role === 'user'}>{m.role === 'user' ? `› ${m.text}` : m.text}</Text>
+              <Box width={2} flexShrink={0}>
+                {m.role === 'user' && <Text dimColor>›</Text>}
+              </Box>
+              <Box flexGrow={1} flexShrink={1}>
+                <Text wrap="wrap" dimColor={m.role === 'user'}>{m.text}</Text>
+              </Box>
             </Box>
           ))}
         </Box>

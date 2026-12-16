@@ -133,6 +133,15 @@ export const register: Register = (on, options) => {
     return next({ ...e, background: true })
   }).catch(($, e, next) => next(e))
 
+  // Opt-in: each agent the main chat starts gets a git worktree of its own. Forks keep the parent's folder.
+  if (options?.worktree === true)
+    on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+      if (e.tool !== 'Agent' || e.agentId !== undefined || e.isolation || e.subagent_type === 'fork') return next(e)
+      if (typeof next.origin?.plugin === 'string' && next.origin.plugin !== 'engine') return next(e)
+      if (!(await read($, isOn))) return next(e)
+      return next({ ...e, isolation: 'worktree' })
+    }).catch(($, e, next) => next(e))
+
   // A run that finished and reported to the main chat is done; a failed or stopped one stays idle.
   // The refresh first, since a report can land before the poll has seen the agent.
   on('agent.report', async ($, e, next) => {

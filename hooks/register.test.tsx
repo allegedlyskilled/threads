@@ -177,6 +177,25 @@ test('nested, forked, teammate, workflow and resumed spawns are left alone, and 
   expect(spawned.map(s => s.background)).toEqual([false, false, false, false, false, false])
 })
 
+test('with worktree on, a main-chat agent gets a worktree; forks, threads and set isolation are kept', { options: { worktree: true } }, async ($, on) => {
+  const reached: any[] = []
+  await start($, on, reached)
+  await $.tool.call({ tool: 'Agent', description: 'Fix the login form', prompt: 'Fix it' } as any)
+  await $.tool.call({ tool: 'Agent', description: 'Look around', prompt: 'Look', subagent_type: 'fork' } as any)
+  await $.tool.call({ tool: 'Agent', description: 'Deploy', prompt: 'Go', isolation: 'remote' } as any)
+  await $.tool.call({ tool: 'Agent', description: 'Search', prompt: 'Find it', agentId: 'a1' } as any)
+
+  expect(reached.map(c => c.isolation)).toEqual(['worktree', undefined, 'remote', undefined])
+})
+
+test('worktree is off by default', async ($, on) => {
+  const reached: any[] = []
+  await start($, on, reached)
+  await $.tool.call({ tool: 'Agent', description: 'Fix the login form', prompt: 'Fix it' } as any)
+
+  expect(reached[0].isolation).toBeUndefined()
+})
+
 const login = { id: 'a1', description: 'Fix the login form', type: 'general-purpose', status: 'completed' }
 
 test('a main-loop background agent becomes a thread', async ($, on) => {

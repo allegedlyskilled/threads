@@ -10,6 +10,12 @@
       "title": "Strict",
       "description": "Block the main chat from changing files or running commands, so all changes go to threads",
       "default": false
+    },
+    "worktree": {
+      "type": "boolean",
+      "title": "Worktree per thread",
+      "description": "Start each thread in a git worktree of its own, so threads can't collide on files. Their edits then have to be merged back",
+      "default": false
     }
   }
 }

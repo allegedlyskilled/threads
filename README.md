@@ -21,6 +21,10 @@ By default the main chat can edit files and run commands like it always does. Tu
 
 `/threads off` turns the routing note, the background start and the strict block off, so you get plain Claude Code. `/threads on` turns them back on. That switch lasts for the session.
 
+## A worktree per thread
+
+Turn on the **Worktree per thread** setting in `/config` (or `pluginConfigs.threads.options.worktree`) and each agent the main chat starts runs in a git worktree of its own, so two threads can't collide on a file. The catch is that their edits land in separate worktrees on separate branches, and you merge them back yourself. It needs a git repository and is off by default. Forks, and agents that already ask for an isolation of their own, are left as they are.
+
 ## The band
 
 The band above the prompt shows a count of your threads, such as `⟳ 3 working · 5 idle`. A count of zero is left out, resolved threads aren't counted, and with no threads (or with threads off) the band is hidden. Press it to open the pane.
@@ -36,7 +40,7 @@ Docked, Escape goes back from a thread to the list, and closes the pane from the
 
 ## Limits
 
-- Threads share your working folder. Two threads editing the same file can collide, so give them separate pieces of work.
+- Unless the worktree setting is on, threads share your working folder. Two threads editing the same file can collide, so give them separate pieces of work.
 - Threads end with the session. They are not saved or restored.
 - Permission prompts are shared. A thread that needs a permission asks in the main chat.
 - Strict mode trusts each tool's own word on being read-only. A tool that doesn't say, such as one another plugin registers, is blocked in the main chat even if it only reads.

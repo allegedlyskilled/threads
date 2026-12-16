@@ -131,7 +131,7 @@ function find(list: Thread[], key: string): Thread | string {
 }
 
 const BLOCKED = ['Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell']
-const DENY = 'threads: the main chat routes work and does not change files. Start a thread with the Agent tool (run_in_background: true), or send this to the thread already on it with SendMessage.'
+const DENY = 'threads: the main chat routes work and does not change files. Start a thread with the Agent tool (run_in_background: true), or send this to the thread already on it with SendMessage. If the person wants the main chat to make the change itself, tell them /threads off allows that.'
 // Only the main-loop model's own call: the engine raises it; another plugin's `$.tool.call` names that plugin.
 const isMainWrite = (e: { agentId?: string; tool: string }, next: { origin?: { plugin?: string } }) =>
   e.agentId === undefined && BLOCKED.includes(e.tool) && (typeof next.origin?.plugin !== 'string' || next.origin.plugin === 'engine')

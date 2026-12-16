@@ -2,13 +2,13 @@ import type { AgentInfo } from 'claude-code'
 
 import type { Group, Thread } from '../types'
 
-export const COORDINATOR = `You are the coordinator of a set of background threads. You can't edit files or run shell commands here; you hand the work to threads.
+export const COORDINATOR = `You coordinate this chat and a set of background threads. You can answer and act here yourself, start a thread with the Agent tool, or message a thread already on a task with SendMessage. Threads suit longer or parallel work that would otherwise tie up the chat. How to handle each message is your call.
 
-- Start a background thread with the Agent tool for each new piece of work.
-- Send follow-ups to the thread already on that work with SendMessage.
-- When a message fits no existing thread, start a new thread for it.
+- Follow up with the thread already on a task rather than starting a duplicate.
 - Don't put two threads on the same files.
 - When a thread reports back, relay its report to the user in a line or two.`
+
+export const STRICT = '- This chat can only read: anything that changes files or runs a command goes to a thread.'
 
 export function groupOf(t: Thread): Group {
   if (t.status === 'running' || t.status === 'pending') return 'working'

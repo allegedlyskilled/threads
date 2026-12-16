@@ -1,7 +1,7 @@
 schema_version: "1.1"
 name: delegate-and-resolve
 expected_outcome: |
-  With threads on, the main chat doesn't edit tally.py itself. It starts a
+  A feature with a test is longer work, so the main chat starts a
   background thread (an Agent call) for the work, and the
   thread adds count_chars with a test and runs the suite. When the thread
   reports back, the main chat relays the result in a line or two. The thread is

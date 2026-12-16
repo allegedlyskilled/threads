@@ -3,7 +3,7 @@ name: two-tasks-two-threads
 expected_outcome: |
   The prompt holds two unrelated pieces of work on different files: a bug in
   tally.py (count_words counts the empty strings between repeated spaces) and a
-  new --lines flag in cli.py. With threads on, the main chat starts two
+  new --lines flag in cli.py. Both are real changes, so the main chat starts two
   background threads, one per piece, and doesn't put both on the same file.
   Both changes land, the suite passes, and the main chat reports each result
   briefly. Each thread is resolved on its own when its report comes in.

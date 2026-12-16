@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Group, Thread } from '../types'
-import { age, COORDINATOR, groupOf, merge, statusLine } from './model'
+import { age, COORDINATOR, groupOf, merge, STRICT, statusLine } from './model'
 
 const isOn = atom({ plugin: 'threads', key: 'isOn' } as const, true)
 export const threads = atom({ plugin: 'threads', key: 'threads' } as const, [] as Thread[])
@@ -104,12 +104,15 @@ export async function resolve($: EngineInterface, id: string, isResolved: boolea
 }
 
 const BLOCKED = ['Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell']
-const DENY = 'threads: the main chat routes work and does not change files. Start a thread with the Agent tool, or send this to the thread already on it with SendMessage. If the person wants the main chat to make the change itself, tell them /threads off allows that.'
+const DENY = 'threads: strict mode keeps changes out of the main chat. Start a thread with the Agent tool, or send this to the thread already on it with SendMessage. If the person wants the main chat to make the change itself, tell them /threads off allows that.'
 // Only the main-loop model's own call: the engine raises it; another plugin's `$.tool.call` names that plugin.
 const isMainWrite = (e: { agentId?: string; tool: string }, next: { origin?: { plugin?: string } }) =>
   e.agentId === undefined && BLOCKED.includes(e.tool) && (typeof next.origin?.plugin !== 'string' || next.origin.plugin === 'engine')
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  const isStrict = options?.strict === true
+  const routing = isStrict ? `${COORDINATOR}\n${STRICT}` : COORDINATOR
+
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'threads', description: 'Show the background threads; /threads on or off routes work to them' })
     $.clock.every(2000, () => void refresh($).catch(() => undefined))
@@ -145,14 +148,15 @@ export const register: Register = on => {
   // Only the person's own prompts: slash commands and unseen (meta) prompts go through as they are.
   on('prompt.submit', async ($, e, next) => {
     if (e.command || e.isMeta || !(await read($, isOn))) return next(e)
-    return next({ ...e, context: [...(e.context ?? []), COORDINATOR] })
+    return next({ ...e, context: [...(e.context ?? []), routing] })
   }).catch(($, e, next) => next(e))
 
-  // Fails closed: when isOn can't be read, the main loop still may not write.
-  on('tool.call', async ($, e, next) => {
-    if (isMainWrite(e, next) && (await read($, isOn))) return { deny: DENY }
-    return next(e)
-  }).catch(($, e, next) => (next.called || !isMainWrite(e, next) ? next(e) : { deny: DENY }))
+  // Strict only. Fails closed: when isOn can't be read, the main loop still may not write.
+  if (isStrict)
+    on('tool.call', async ($, e, next) => {
+      if (isMainWrite(e, next) && (await read($, isOn))) return { deny: DENY }
+      return next(e)
+    }).catch(($, e, next) => (next.called || !isMainWrite(e, next) ? next(e) : { deny: DENY }))
 
   on('command.run', { command: 'threads' }, async ($, e) => {
     const arg = e.args.trim()

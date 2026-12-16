@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import type { Thread } from '../types'
-import { COORDINATOR } from './model'
+import { COORDINATOR, STRICT } from './model'
 
 // Stubs the engine under the mod's hooks; `reached` collects the tool calls that got past them.
 // `live` is what agent.list answers; `said` maps an agent id to its last assistant text.
@@ -75,7 +75,27 @@ test('no context for slash commands or when off', async ($, on) => {
   expect(back.context).toContain(COORDINATOR)
 })
 
-test('main-loop writes are denied', async ($, on) => {
+const strict = { options: { strict: true } }
+
+test('without strict the main chat edits and runs commands, and is told nothing about a block', async ($, on) => {
+  const reached: any[] = []
+  await start($, on, reached)
+  await $.tool.call({ tool: 'Edit', file_path: '/w/a.ts', old_string: 'a', new_string: 'b' } as any)
+  await $.tool.call({ tool: 'Bash', command: 'git commit -m x' } as any)
+  const r: any = await $.prompt.submit(typed('Fix the typo') as any)
+
+  expect(reached.map(c => c.tool)).toEqual(['Edit', 'Bash'])
+  expect(r.context.join('\n')).not.toContain(STRICT)
+})
+
+test('strict tells the main chat changes go to threads', strict, async ($, on) => {
+  await start($, on)
+  const r: any = await $.prompt.submit(typed('Fix the typo') as any)
+
+  expect(r.context).toContain(`${COORDINATOR}\n${STRICT}`)
+})
+
+test('main-loop writes are denied under strict', strict, async ($, on) => {
   const reached: any[] = []
   await start($, on, reached)
   for (const call of [
@@ -91,7 +111,7 @@ test('main-loop writes are denied', async ($, on) => {
   expect(reached).toHaveLength(0)
 })
 
-test('threads and read-only tools pass', async ($, on) => {
+test('threads and read-only tools pass under strict', strict, async ($, on) => {
   const reached: any[] = []
   await start($, on, reached)
   await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a' } as any)
@@ -103,7 +123,7 @@ test('threads and read-only tools pass', async ($, on) => {
   expect(reached.map(c => c.tool)).toEqual(['Bash', 'Read', 'Grep', 'Agent', 'SendMessage'])
 })
 
-test('off lifts the block', async ($, on) => {
+test('off lifts the block', strict, async ($, on) => {
   const reached: any[] = []
   await start($, on, reached)
   await off($)

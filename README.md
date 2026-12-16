@@ -1,6 +1,6 @@
 # threads
 
-A Claude Code mod that keeps the main chat free. The main chat hands each piece of work to a background thread, so you can ask for the next thing while the last one is still running. A `/threads` pane shows what is working, idle and resolved, and lets you open a thread and talk to it.
+A Claude Code mod that keeps the main chat free. The main chat hands longer work to background threads, so you can ask for the next thing while the last one is still running. A `/threads` pane shows what is working, idle and resolved, and lets you open a thread and talk to it.
 
 ## Install
 
@@ -11,15 +11,15 @@ A Claude Code mod that keeps the main chat free. The main chat hands each piece 
 
 ## How routing works
 
-On each prompt you type, threads adds a short instruction for Claude: route the work to a background agent instead of doing it in the main chat. Ask for two unrelated things ("Fix the login form", "Add a dark theme") and you get two threads. A follow-up on something a thread already handles goes to that thread, not a new one.
+On each prompt you type, threads adds a short note for Claude. It says the main chat can answer and act itself, start a background thread, or message a thread that is already on a task, and that threads suit longer or parallel work. Which one fits a given message is left to Claude: a question or a one-word fix usually gets done in the chat, and two unrelated features ("Fix the login form", "Add a dark theme") usually become two threads. A follow-up on something a thread already handles goes to that thread, not a new one.
 
 Every agent the main chat starts runs in the background, whether or not Claude asked for that, so the chat is never held up waiting for one. A thread is resolved on its own once its report reaches the main chat. A run that failed or was stopped stays idle, so you can look at it. The pane's Resolve button resolves or reopens a thread by hand, and if you message a resolved thread again, by its id or name, it reopens. Slash commands and notes you don't see are left as they are.
 
-## The write block
+## Strict mode
 
-While threads is on, the main chat can't change anything itself. Edit, Write, NotebookEdit, Bash and PowerShell are denied there, and Claude is told to start a thread instead. Threads themselves are not blocked, and neither are read-only tools. If threads can't tell whether it is on, the block stays in place.
+By default the main chat can edit files and run commands like it always does. Turn on the plugin's **Strict** setting in `/config` (or set `pluginConfigs.threads.options.strict` to `true` in settings.json) to keep all changes in threads. In strict mode Edit, Write, NotebookEdit, Bash and PowerShell are denied in the main chat, and Claude is told to start a thread instead. Threads themselves are not blocked, and neither are read-only tools. If threads can't tell whether it is on, the block stays in place.
 
-`/threads off` turns the routing and the block off, so the main chat works on its own again. `/threads on` turns them back on. The setting lasts for the session.
+`/threads off` turns the routing note, the background start and the strict block off, so you get plain Claude Code. `/threads on` turns them back on. That switch lasts for the session.
 
 ## The band
 
@@ -39,7 +39,7 @@ Docked, Escape goes back from a thread to the list, and closes the pane from the
 - Threads share your working folder. Two threads editing the same file can collide, so give them separate pieces of work.
 - Threads end with the session. They are not saved or restored.
 - Permission prompts are shared. A thread that needs a permission asks in the main chat.
-- The write block covers Edit, Write, NotebookEdit, Bash and PowerShell only. MCP tools that write are not blocked in the main chat.
+- The strict block covers Edit, Write, NotebookEdit, Bash and PowerShell only. MCP tools that write are not blocked in the main chat.
 - `/threads on` and `/threads off` last for the session. A new session starts with threads on.
 
 ## Tests

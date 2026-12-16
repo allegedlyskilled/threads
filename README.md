@@ -19,7 +19,7 @@ Every agent the main chat starts runs in the background, whether or not Claude a
 
 By default the main chat can edit files and run commands like it always does. Turn on the plugin's **Strict** setting in `/config` (or set `pluginConfigs.threads.options.strict` to `true` in settings.json) to keep all changes in threads. In strict mode the main chat can only make calls that its tool marks read-only, such as Read, Grep or a read-only shell command, plus the tools it needs to run threads (Agent, SendMessage, TaskStop, TaskOutput, ToolSearch, AskUserQuestion, TodoWrite and Skill). Anything else is denied there, MCP tools included, and Claude is told to start a thread instead. Threads themselves are not blocked. If threads can't tell whether it is on, the block stays in place.
 
-`/threads off` turns the routing note, the background start and the strict block off, so you get plain Claude Code. `/threads on` turns them back on. That switch lasts for the session, and the prompt box suggests `on` and `off` as you type the command.
+`/threads off` turns the routing note, the background start, the worktree setting and the strict block off, so you get plain Claude Code. `/threads on` turns them back on. That switch lasts for the session, and the prompt box suggests `on` and `off` as you type the command.
 
 ## A worktree per thread
 

@@ -196,6 +196,32 @@ test('worktree is off by default', async ($, on) => {
   expect(reached[0].isolation).toBeUndefined()
 })
 
+const typing = (text: string) => {
+  const start = text.search(/\S*$/)
+  return { text, cursor: text.length, token: text.slice(start), start }
+}
+
+test('typing /threads suggests on and off', async ($, on) => {
+  on('prompt.autocomplete', () => ({ suggestions: [] }))
+  await start($, on)
+  const all: any = await ($ as any).prompt.autocomplete(typing('/threads o') as any)
+  const one: any = await ($ as any).prompt.autocomplete(typing('/threads of') as any)
+
+  expect(all.suggestions).toEqual([
+    { text: 'on', description: 'route work to threads' },
+    { text: 'off', description: 'plain Claude Code' },
+  ])
+  expect(one.suggestions.map((s: any) => s.text)).toEqual(['off'])
+})
+
+test('other tokens pass through untouched', async ($, on) => {
+  const theirs = [{ text: '#123' }]
+  on('prompt.autocomplete', () => ({ suggestions: theirs }))
+  await start($, on)
+  for (const text of ['/threadsx o', '/compact o', 'turn it o', '/threads on o'])
+    expect(((await ($ as any).prompt.autocomplete(typing(text) as any)) as any).suggestions).toEqual(theirs)
+})
+
 const login = { id: 'a1', description: 'Fix the login form', type: 'general-purpose', status: 'completed' }
 
 test('a main-loop background agent becomes a thread', async ($, on) => {

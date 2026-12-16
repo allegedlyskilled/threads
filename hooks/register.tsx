@@ -103,6 +103,11 @@ export async function resolve($: EngineInterface, id: string, isResolved: boolea
   await update($, threads, cur => cur.map(t => (t.id === id ? { ...t, isResolved } : t)))
 }
 
+const ARGS = [
+  { text: 'on', description: 'route work to threads' },
+  { text: 'off', description: 'plain Claude Code' },
+]
+
 // What the main chat still needs under strict, whatever these tools say about being read-only:
 // routing, stopping or reading a thread, loading a deferred tool, asking the person, its task list.
 const ROUTING = ['Agent', 'SendMessage', 'TaskStop', 'TaskOutput', 'ToolSearch', 'AskUserQuestion', 'TodoWrite', 'Skill']
@@ -120,9 +125,20 @@ export const register: Register = (on, options) => {
   const routing = isStrict ? `${COORDINATOR}\n${STRICT}` : COORDINATOR
 
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'threads', description: 'Show the background threads; /threads on or off routes work to them' })
+    await $.command.register({
+      name: 'threads',
+      description: 'Show the background threads; /threads on or off routes work to them',
+      argumentHint: '[on|off]',
+    })
     $.clock.every(2000, () => void refresh($).catch(() => undefined))
     return next(e)
+  })
+
+  // The typeahead hears a token only once one is typed, so `/threads ` alone gets the hint above.
+  on('prompt.autocomplete', async ($, e, next) => {
+    if (!/^\s*\/threads\s+$/.test(e.text.slice(0, e.start))) return next(e)
+    const r = await next(e)
+    return { suggestions: [...r.suggestions, ...ARGS.filter(a => a.text.startsWith(e.token))] }
   })
 
   // Every agent the main chat starts runs in the background, so the chat stays free. Teammates,

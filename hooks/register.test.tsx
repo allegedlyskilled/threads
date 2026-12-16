@@ -40,6 +40,7 @@ async function start($: any, on: any, reached: any[] = [], live: any[] = [], sai
     return { result: {} }
   })
   on('agent.report', (_: unknown, e: { text: string }) => ({ text: e.text }))
+  on('tool.check', () => ({ decision: 'allow' }))
   on('agent.spawn', (_: unknown, e: unknown) => {
     spawned.push(e)
     return { model: 'm', agentId: 'a9' }
@@ -95,32 +96,38 @@ test('strict tells the main chat changes go to threads', strict, async ($, on) =
   expect(r.context).toContain(`${COORDINATOR}\n${STRICT}`)
 })
 
-test('main-loop writes are denied under strict', strict, async ($, on) => {
+test('under strict, main-loop calls that change something are denied, MCP tools included', strict, async ($, on) => {
   const reached: any[] = []
   await start($, on, reached)
   for (const call of [
     { tool: 'Edit', file_path: '/w/a.ts', old_string: 'a', new_string: 'b' },
     { tool: 'Write', file_path: '/w/a.ts', content: 'x' },
     { tool: 'NotebookEdit', notebook_path: '/w/a.ipynb', new_source: 'x' },
-    { tool: 'Bash', command: 'ls' },
-    { tool: 'PowerShell', command: 'Get-ChildItem' },
+    { tool: 'Bash', command: 'rm a.ts' },
+    { tool: 'PowerShell', command: 'Remove-Item a.ts' },
+    { tool: 'mcp__notes__save', text: 'x' },
   ]) {
     const r: any = await $.tool.call(call as any)
-    expect(r.deny).toMatch(/^threads:/)
+    expect(r.isError).toBe(true)
+    expect(r.text).toMatch(/threads: strict mode/)
   }
   expect(reached).toHaveLength(0)
 })
 
-test('threads and read-only tools pass under strict', strict, async ($, on) => {
+test('under strict, threads, routing tools and read-only calls pass', strict, async ($, on) => {
   const reached: any[] = []
   await start($, on, reached)
-  await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a' } as any)
-  await $.tool.call({ tool: 'Read', file_path: '/w/a.ts' } as any)
-  await $.tool.call({ tool: 'Grep', pattern: 'x' } as any)
+  await $.tool.call({ tool: 'Bash', command: 'rm a.ts', agentId: 'a' } as any)
   await $.tool.call({ tool: 'Agent', description: 'Fix the login form', prompt: 'Fix it' } as any)
   await $.tool.call({ tool: 'SendMessage', to: 'a', message: 'Also the signup form' } as any)
+  await $.tool.call({ tool: 'TaskStop', task_id: 'a' } as any)
+  await $.tool.call({ tool: 'ToolSearch', query: 'select:SendMessage' } as any)
+  expect(reached.map(c => c.tool)).toEqual(['Bash', 'Agent', 'SendMessage', 'TaskStop', 'ToolSearch'])
 
-  expect(reached.map(c => c.tool)).toEqual(['Bash', 'Read', 'Grep', 'Agent', 'SendMessage'])
+  const read: any = await $.tool.check({ tool: 'Bash', input: { command: 'ls' }, isReadOnly: true } as any)
+  const write: any = await $.tool.check({ tool: 'Bash', input: { command: 'rm a.ts' } } as any)
+  expect(read.decision).toBe('allow')
+  expect(write.decision).toBe('deny')
 })
 
 test('off lifts the block', strict, async ($, on) => {

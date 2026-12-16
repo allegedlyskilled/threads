@@ -17,7 +17,7 @@ Every agent the main chat starts runs in the background, whether or not Claude a
 
 ## Strict mode
 
-By default the main chat can edit files and run commands like it always does. Turn on the plugin's **Strict** setting in `/config` (or set `pluginConfigs.threads.options.strict` to `true` in settings.json) to keep all changes in threads. In strict mode Edit, Write, NotebookEdit, Bash and PowerShell are denied in the main chat, and Claude is told to start a thread instead. Threads themselves are not blocked, and neither are read-only tools. If threads can't tell whether it is on, the block stays in place.
+By default the main chat can edit files and run commands like it always does. Turn on the plugin's **Strict** setting in `/config` (or set `pluginConfigs.threads.options.strict` to `true` in settings.json) to keep all changes in threads. In strict mode the main chat can only make calls that its tool marks read-only, such as Read, Grep or a read-only shell command, plus the tools it needs to run threads (Agent, SendMessage, TaskStop, TaskOutput, ToolSearch, AskUserQuestion, TodoWrite and Skill). Anything else is denied there, MCP tools included, and Claude is told to start a thread instead. Threads themselves are not blocked. If threads can't tell whether it is on, the block stays in place.
 
 `/threads off` turns the routing note, the background start and the strict block off, so you get plain Claude Code. `/threads on` turns them back on. That switch lasts for the session.
 
@@ -39,7 +39,7 @@ Docked, Escape goes back from a thread to the list, and closes the pane from the
 - Threads share your working folder. Two threads editing the same file can collide, so give them separate pieces of work.
 - Threads end with the session. They are not saved or restored.
 - Permission prompts are shared. A thread that needs a permission asks in the main chat.
-- The strict block covers Edit, Write, NotebookEdit, Bash and PowerShell only. MCP tools that write are not blocked in the main chat.
+- Strict mode trusts each tool's own word on being read-only. A tool that doesn't say, such as one another plugin registers, is blocked in the main chat even if it only reads.
 - `/threads on` and `/threads off` last for the session. A new session starts with threads on.
 
 ## Tests

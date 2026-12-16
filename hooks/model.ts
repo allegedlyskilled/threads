@@ -8,7 +8,7 @@ export const COORDINATOR = `You coordinate this chat and a set of background thr
 - Don't put two threads on the same files.
 - When a thread reports back, relay its report to the user in a line or two.`
 
-export const STRICT = '- This chat can only read: anything that changes files or runs a command goes to a thread.'
+export const STRICT = '- This chat can only read: anything that changes files or state goes to a thread.'
 
 export function groupOf(t: Thread): Group {
   if (t.status === 'running' || t.status === 'pending') return 'working'

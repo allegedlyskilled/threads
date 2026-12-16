@@ -103,11 +103,17 @@ export async function resolve($: EngineInterface, id: string, isResolved: boolea
   await update($, threads, cur => cur.map(t => (t.id === id ? { ...t, isResolved } : t)))
 }
 
-const BLOCKED = ['Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell']
+// What the main chat still needs under strict, whatever these tools say about being read-only:
+// routing, stopping or reading a thread, loading a deferred tool, asking the person, its task list.
+const ROUTING = ['Agent', 'SendMessage', 'TaskStop', 'TaskOutput', 'ToolSearch', 'AskUserQuestion', 'TodoWrite', 'Skill']
 const DENY = 'threads: strict mode keeps changes out of the main chat. Start a thread with the Agent tool, or send this to the thread already on it with SendMessage. If the person wants the main chat to make the change itself, tell them /threads off allows that.'
-// Only the main-loop model's own call: the engine raises it; another plugin's `$.tool.call` names that plugin.
-const isMainWrite = (e: { agentId?: string; tool: string }, next: { origin?: { plugin?: string } }) =>
-  e.agentId === undefined && BLOCKED.includes(e.tool) && (typeof next.origin?.plugin !== 'string' || next.origin.plugin === 'engine')
+// Only the main-loop model's own call: the engine raises it; another plugin's call or query names that plugin.
+// A tool that can't say it is read-only counts as one that changes something.
+const isMainChange = (e: { agentId?: string; tool: string; isReadOnly?: true }, next: { origin?: { plugin?: string } }) =>
+  e.agentId === undefined &&
+  !e.isReadOnly &&
+  !ROUTING.includes(e.tool) &&
+  (typeof next.origin?.plugin !== 'string' || next.origin.plugin === 'engine')
 
 export const register: Register = (on, options) => {
   const isStrict = options?.strict === true
@@ -153,10 +159,10 @@ export const register: Register = (on, options) => {
 
   // Strict only. Fails closed: when isOn can't be read, the main loop still may not write.
   if (isStrict)
-    on('tool.call', async ($, e, next) => {
-      if (isMainWrite(e, next) && (await read($, isOn))) return { deny: DENY }
+    on('tool.check', async ($, e, next) => {
+      if (isMainChange(e, next) && (await read($, isOn))) return { decision: 'deny', reason: DENY }
       return next(e)
-    }).catch(($, e, next) => (next.called || !isMainWrite(e, next) ? next(e) : { deny: DENY }))
+    }).catch(($, e, next) => (isMainChange(e, next) ? { decision: 'deny', reason: DENY } : next(e)))
 
   on('command.run', { command: 'threads' }, async ($, e) => {
     const arg = e.args.trim()

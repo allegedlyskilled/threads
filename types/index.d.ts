@@ -12,7 +12,11 @@ export type Thread = {
   // Threads stored before 0.3.0 have neither, and read as seen.
   outAt?: number
   seenAt?: number
+  // From the thread's latest TodoWrite. Absent, or a total of 0, is no todos; threads stored before 0.4.0 have none.
+  steps?: Steps
 }
+
+export type Steps = { done: number; total: number }
 
 declare module 'claude-code' {
   interface PluginState {

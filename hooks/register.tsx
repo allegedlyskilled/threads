@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Group, Thread } from '../types'
-import { age, COORDINATOR, groupOf, isUnread, merge, STRICT, statusLine } from './model'
+import type { Group, Steps, Thread } from '../types'
+import { age, COORDINATOR, groupOf, isUnread, merge, pips, STRICT, statusLine, stepsOf } from './model'
 
 const isOn = atom({ plugin: 'threads', key: 'isOn' } as const, true)
 export const threads = atom({ plugin: 'threads', key: 'threads' } as const, [] as Thread[])
@@ -47,11 +47,16 @@ export async function refresh($: EngineInterface): Promise<void> {
   const now = await $.clock.now()
   const before = await read($, threads)
   const lines: Record<string, string> = {}
+  const steps: Record<string, Steps> = {}
   for (const t of merge(before, live, now)) {
     if (t.status !== 'running' && before.find(k => k.id === t.id)?.status === t.status) continue
     const rows = await $.session.messages({ agentId: t.id, last: 10 })
-    const last = Array.isArray(rows) ? rows.findLast(m => m.role === 'assistant' && m.text) : undefined
+    if (!Array.isArray(rows)) continue
+    const last = rows.findLast(m => m.role === 'assistant' && m.text)
     if (last) lines[t.id] = statusLine(last.text)
+    // A TodoWrite older than these rows keeps the steps already stored.
+    const s = stepsOf(rows)
+    if (s) steps[t.id] = s
   }
   const id = await read($, picked)
   const isOpen = id !== null && seat !== 'closed'
@@ -60,7 +65,8 @@ export async function refresh($: EngineInterface): Promise<void> {
   await update($, threads, cur =>
     merge(cur, live, now).map(t => {
       const line = lines[t.id]
-      const out = line !== undefined && line !== t.line ? { ...t, line, outAt: now } : t
+      const lined = line !== undefined && line !== t.line ? { ...t, line, outAt: now } : t
+      const out = steps[t.id] ? { ...lined, steps: steps[t.id] } : lined
       return isOpen && t.id === id ? { ...out, seenAt: now } : out
     }),
   )
@@ -380,9 +386,14 @@ export const register: Register = (on, options) => {
                   <Button key={`row:${k.id}`} plain label={k.title} onPress={() => pick($, k.id)}>
                     <Box flexDirection="column">
                       {heading(k)}
-                      {k.line && (
-                        <Box paddingLeft={2}>
-                          <Text dimColor wrap="truncate-end">{k.line}</Text>
+                      {(k.line || pips(k.steps)) && (
+                        <Box paddingLeft={2} gap={1}>
+                          {pips(k.steps) && (
+                            <Box flexShrink={0}>
+                              <Text>{pips(k.steps)}</Text>
+                            </Box>
+                          )}
+                          {k.line && <Text dimColor wrap="truncate-end">{k.line}</Text>}
                         </Box>
                       )}
                     </Box>
@@ -404,6 +415,11 @@ export const register: Register = (on, options) => {
           <Button key="resolve" plain dimColor label={t.isResolved ? 'Reopen' : 'Resolve'} onPress={() => resolve($, t.id, !t.isResolved)} />
         </Box>
         <Box marginTop={1}>{heading(t)}</Box>
+        {pips(t.steps) && (
+          <Box paddingLeft={2}>
+            <Text>{pips(t.steps)}</Text>
+          </Box>
+        )}
         <Box overflowY="scroll" flexDirection="column">
           {said.length === 0 && (
             <Box marginTop={1}>

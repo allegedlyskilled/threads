@@ -24,7 +24,7 @@ async function start($: any, on: any, reached: any[] = [], live: any[] = [], sai
     value: [
       { role: 'user', text: 'Start on it', toolUses: [] },
       { role: 'assistant', text: said[e.agentId] ?? '', toolUses: [] },
-      { role: 'assistant', text: '', toolUses: [{ name: 'Read' }] },
+      { role: 'assistant', text: '', toolUses: [{ tool_use_id: 't0', tool: 'Read', input: { file_path: '/w/a.ts' } }] },
       ...more,
     ],
   }))
@@ -501,6 +501,39 @@ test('a resolved thread says how to reopen it, and a message from the pane reope
   expect(sent).toHaveLength(1)
   expect(saved()[0]!.isResolved).toBe(false)
   expect((await ui.find({ key: 'steer' }))?.props.placeholder).toBe('Message this thread')
+})
+
+const todoWrite = (...statuses: string[]) => ({
+  role: 'assistant',
+  text: '',
+  toolUses: [{ tool_use_id: 'td', tool: 'TodoWrite', input: { todos: statuses.map((status, i) => ({ content: `Step ${i}`, status, activeForm: `Doing ${i}` })) } }],
+})
+
+test("a thread's latest todo list shows as pips before its status line and in the thread's header", async ($, on) => {
+  const more = [todoWrite('pending', 'pending', 'pending', 'pending'), todoWrite('completed', 'completed', 'in_progress', 'pending')]
+  const { tick, saved } = await start($, on, [], [{ ...login, status: 'running' }], { a1: 'Reading the form.' }, [], [], more)
+  await tick()
+  expect(saved()[0]!.steps).toEqual({ done: 2, total: 4 })
+  // Once the TodoWrite is older than the rows the poll reads, the pips stay.
+  more.length = 0
+  await tick()
+  expect(saved()[0]!.steps).toEqual({ done: 2, total: 4 })
+  const ui = await $.ui.mount(PANE as any)
+  const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+  expect(texts.indexOf('●●○○ 2/4')).toBe(texts.indexOf('Reading the form.') - 1)
+
+  await ui.press({ key: 'row:a1' })
+  expect(await ui.find({ type: 'Text', text: '●●○○ 2/4' })).toBeDefined()
+})
+
+test('a thread with no todo list shows no pips', async ($, on) => {
+  const { tick, saved } = await start($, on, [], [{ ...login, status: 'running' }], { a1: 'Reading the form.' })
+  await tick()
+  expect(saved()[0]!.steps).toBeUndefined()
+  const ui = await $.ui.mount(PANE as any)
+  expect(await ui.find({ type: 'Text', text: /\d+\/\d+/ })).toBeUndefined()
+  await ui.press({ key: 'row:a1' })
+  expect(await ui.find({ type: 'Text', text: /\d+\/\d+/ })).toBeUndefined()
 })
 
 test('/threads opens the pane with no output', async ($, on) => {

@@ -282,6 +282,34 @@ export const register: Register = (on, options) => {
     )
   })
 
+  // A thread's report in the main chat gets a header naming the thread, which opens it in the pane.
+  // The engine's row stays as it is: every other row, and the text, pass through untouched.
+  on('ui.render', { component: 'UserMessage', props: { origin: { kind: 'task-notification' } } }, async ($, e, next) => {
+    const id = e.props.task?.id
+    const t = id === undefined ? undefined : (await read($, threads)).find(k => k.id === id)
+    if (!t) return next(e)
+    const row = await next(e)
+    const isFailed = e.props.task?.status === 'failed' || e.props.task?.status === 'killed'
+    const head = `╰ ${t.title} ${isFailed ? '✗' : '✓'}`
+    const { Box, Button, Text } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column">
+        <Button
+          key={`report:${t.id}`}
+          plain
+          label={head}
+          onPress={async () => {
+            await openThreads($, (e.viewport?.columns ?? DOCK_COLUMNS) < DOCK_COLUMNS)
+            await pick($, t.id)
+          }}
+        >
+          <Text dimColor>{head}</Text>
+        </Button>
+        {row}
+      </Box>
+    )
+  }).catch(($, e, next) => next(e))
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     // Full, then inline with nothing asking the person: they pressed Esc, which the surface keeps
     // to leave full screen. Docked, then inline: the window got too narrow. Either way it closes

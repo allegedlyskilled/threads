@@ -38,6 +38,10 @@ The band above the prompt shows a count of your threads, such as `⟳ 3 working 
 
 Docked, Escape goes back from a thread to the list, and closes the pane from the list. Full screen, Escape closes the pane; use Back to return to the list.
 
+## Reports in the main chat
+
+When a thread reports back, its report in the main chat gets a dim line on top naming the thread, such as `╰ Fix the login form ✓`, or `✗` when the run failed or was stopped. Press it to open that thread in the pane. The report itself is left as it is, and so is what Claude reads.
+
 ## Limits
 
 - Unless the worktree setting is on, threads share your working folder. Two threads editing the same file can collide, so give them separate pieces of work.

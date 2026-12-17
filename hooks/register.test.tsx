@@ -32,7 +32,11 @@ async function start($: any, on: any, reached: any[] = [], live: any[] = [], sai
     sent.push(e)
     return { isDelivered: true }
   })
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  const opened: string[] = []
+  on('ui.open', (_: unknown, e: { id: string }) => {
+    opened.push(e.id)
+    return { value: { isPlaced: true } }
+  })
   on('ui.close', () => ({ value: undefined }))
   on('ui.focus', () => ({ value: undefined }))
   on('ui.scroll', () => ({ value: undefined }))
@@ -49,7 +53,7 @@ async function start($: any, on: any, reached: any[] = [], live: any[] = [], sai
     return { model: 'm', agentId: 'a9' }
   })
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
-  return { tick: () => clock.advance(2000), saved: () => threads, transcripts: () => transcripts }
+  return { tick: () => clock.advance(2000), saved: () => threads, transcripts: () => transcripts, opened }
 }
 
 const typed = (text: string, more: object = {}) => ({ text, wait: false, origin: { kind: 'composer' }, ...more })
@@ -535,6 +539,44 @@ test('blank steer is not sent', async ($, on) => {
   await ui.input({ key: 'steer', text: '   ' })
 
   expect(sent).toHaveLength(0)
+})
+
+const notice = (task: object | undefined, kind = 'task-notification') => ({
+  plugin: 'threads',
+  surface: 'terminal',
+  component: 'UserMessage',
+  props: { text: 'Agent "Fix the login form" completed', origin: { kind }, isExpanded: false, ...(task ? { task } : {}) },
+})
+
+test("a thread's report in the main chat gets a header that opens the thread, the row kept", async ($, on) => {
+  const { tick, opened } = await start($, on, [], [login])
+  await tick()
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile']) {
+    const ui = await $.ui.mount({ ...notice({ id: 'a1', status: 'completed' }), surface } as any)
+    expect(await ui.find({ type: 'Text', text: '╰ Fix the login form ✓' })).toBeDefined()
+    // The engine's own row is drawn under the header.
+    expect(((await ui.drawn()) as any).children[1]).toMatchObject({ type: 'engine' })
+    await ui.unmount()
+  }
+  const failed = await $.ui.mount(notice({ id: 'a1', status: 'killed' }) as any)
+  expect(await failed.find({ type: 'Text', text: '╰ Fix the login form ✗' })).toBeDefined()
+  await failed.unmount()
+
+  const ui = await $.ui.mount(notice({ id: 'a1', status: 'completed' }) as any)
+  await ui.press({ key: 'report:a1' })
+  expect(opened).toEqual(['threads'])
+  const pane = await $.ui.mount(PANE as any)
+  expect(await pane.find({ key: 'steer' })).toBeDefined()
+})
+
+test('any other row is passed through untouched', async ($, on) => {
+  const { tick } = await start($, on, [], [login])
+  await tick()
+  for (const row of [notice({ id: 'b7', status: 'completed' }), notice(undefined), notice({ id: 'a1' }, 'composer')]) {
+    const ui = await $.ui.mount(row as any)
+    expect(await ui.drawn()).toMatchObject({ type: 'engine' })
+    await ui.unmount()
+  }
 })
 
 const BAND = {

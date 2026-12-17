@@ -27,7 +27,7 @@ Turn on the **Worktree per thread** setting in `/config` and each agent the main
 
 ## The band
 
-The band above the prompt shows a count of your threads, such as `⟳ 3 working · 5 idle`. A count of zero is left out, resolved threads aren't counted, and with no threads (or with threads off) the band is hidden. Press it to open the pane. When other plugins draw bands too, theirs keep their order at the top, and the bands from this marketplace sit below them with gitsight first and threads last, nearest the prompt.
+The band above the prompt shows a count of your threads, such as `⟳ 3 working · 5 idle`. A count of zero is left out and resolved threads aren't counted. While threads is on the band stays up, reading `⟳ no open threads` when nothing is working or idle; with threads off it is hidden. Press it to open the pane. When other plugins draw bands too, theirs keep their order at the top, and the bands from this marketplace sit below them with gitsight first and threads last, nearest the prompt.
 
 ## The pane
 

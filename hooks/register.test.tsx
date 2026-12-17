@@ -671,11 +671,11 @@ test('band leaves out a zero count and resolved threads', async ($, on) => {
   await ui.unmount()
 })
 
-test('no band without threads', async ($, on) => {
+test('band stays up without open threads', async ($, on) => {
   const { tick } = await start($, on, [], [])
   await tick()
   const ui = await $.ui.mount(BAND as any)
-  expect(await ui.find({ text: /⟳/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /⟳ no open threads$/ })).toBeDefined()
   await ui.unmount()
 })
 

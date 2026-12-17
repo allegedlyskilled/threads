@@ -272,18 +272,18 @@ export const register: Register = (on, options) => {
     return next({ ...e, props: { ...e.props, rows: orderBands(rows) } })
   }).catch(($, e, next) => next(e))
 
-  // One line of counts; resolved threads are done, so they aren't counted.
+  // One line of counts, shown whenever threads is on; resolved threads are done, so they aren't counted.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || !(await read($, isOn))) return next(e)
     const list = await read($, threads)
     // slice(0, 2) is working and idle only.
     const counts = GROUPS.slice(0, 2).map(([g]) => [g, list.filter(t => groupOf(t) === g).length] as const).filter(([, n]) => n > 0)
-    if (counts.length === 0) return next(e)
+    const label = counts.length === 0 ? 'no open threads' : counts.map(([g, n]) => `${n} ${g}`).join(' · ')
     const { Box, Button, Text } = $.ui.resolve(e)
     return (
       <Box>
         <Button key="threads" plain onPress={() => openThreads($, e.props.bodyColumns < DOCK_COLUMNS)}>
-          <Text>{`⟳ ${counts.map(([g, n]) => `${n} ${g}`).join(' · ')}`}</Text>
+          <Text>{`⟳ ${label}`}</Text>
         </Button>
       </Box>
     )

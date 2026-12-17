@@ -222,6 +222,14 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // Other plugins draw bands too; ours goes last, nearest the prompt, the rest kept in their order.
+  // shortcut: a plugin whose list hook sits inside ours in the chain still has the last say on order.
+  on('ui.render', { component: 'AbovePromptList' }, ($, e, next) => {
+    const rows = e.props.rows
+    if (!rows.some(r => r.plugin === 'threads')) return next(e)
+    return next({ ...e, props: { ...e.props, rows: [...rows.filter(r => r.plugin !== 'threads'), ...rows.filter(r => r.plugin === 'threads')] } })
+  }).catch(($, e, next) => next(e))
+
   // One line of counts; resolved threads are done, so they aren't counted.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || !(await read($, isOn))) return next(e)

@@ -482,3 +482,24 @@ test('no band when off', async ($, on) => {
   expect(await ui.find({ text: /⟳/ })).toBeUndefined()
   await ui.unmount()
 })
+
+// Raises the band's list with rows from these plugins and returns what the engine was handed.
+async function stack($: any, on: any, plugins: string[]) {
+  let got: any[] = []
+  on('ui.render', { component: 'AbovePromptList' }, (_: unknown, e: { props: { rows: any[] } }) => {
+    got = e.props.rows
+    return { type: 'Box' }
+  })
+  await start($, on)
+  const rows = plugins.map(plugin => ({ plugin, tree: { type: 'Text', children: [plugin] } }))
+  await $.ui.render({ ...BAND, component: 'AbovePromptList', requestId: 'band', props: { ...BAND.props, rows } })
+  return got.map(r => r.plugin)
+}
+
+test('the threads row goes below every other band, the rest kept in order', async ($, on) => {
+  expect(await stack($, on, ['threads', 'ponytail', 'gitsight'])).toEqual(['ponytail', 'gitsight', 'threads'])
+})
+
+test('without a threads row the band is left as it came', async ($, on) => {
+  expect(await stack($, on, ['gitsight', 'ponytail'])).toEqual(['gitsight', 'ponytail'])
+})

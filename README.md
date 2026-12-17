@@ -27,7 +27,7 @@ Turn on the **Worktree per thread** setting in `/config` and each agent the main
 
 ## The band
 
-The band above the prompt shows a count of your threads, such as `⟳ 3 working · 5 idle`. A count of zero is left out, resolved threads aren't counted, and with no threads (or with threads off) the band is hidden. Press it to open the pane.
+The band above the prompt shows a count of your threads, such as `⟳ 3 working · 5 idle`. A count of zero is left out, resolved threads aren't counted, and with no threads (or with threads off) the band is hidden. Press it to open the pane. When other plugins draw bands too, the threads row sits below them all, nearest the prompt, and theirs keep their order.
 
 ## The pane
 

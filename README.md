@@ -17,26 +17,64 @@ Every agent the main chat starts runs in the background, whether or not Claude a
 
 ## Strict mode
 
-By default the main chat can edit files and run commands like it always does. Turn on the plugin's **Strict** setting in `/config` to keep all changes in threads. In strict mode the main chat can only make calls that its tool marks read-only, such as Read, Grep or a read-only shell command, plus the tools it needs to run threads and talk to you (Agent, SendMessage, TaskStop, ToolSearch, AskUserQuestion, its task list, Skill and plan mode). Anything else is denied there, MCP tools included, and Claude is told to start a thread instead. Threads themselves are not blocked. If threads can't tell whether it is on, the block stays in place.
+By default the main chat can edit files and run commands like it always does. Turn on the plugin's **Strict** setting in `/config`, or in the pane's Settings tab, to keep all changes in threads. In strict mode the main chat can only make calls that its tool marks read-only, such as Read, Grep or a read-only shell command, plus the tools it needs to run threads and talk to you (Agent, SendMessage, TaskStop, ToolSearch, AskUserQuestion, its task list, Skill and plan mode). Anything else is denied there, MCP tools included, and Claude is told to start a thread instead. Threads themselves are not blocked. If threads can't read its settings and `/config` has Strict on, the block stays in place.
 
 `/threads off` turns the routing note, the background start, the worktree setting and the strict block off, so you get plain Claude Code. `/threads on` turns them back on. That switch lasts for the session, and the prompt box suggests `on` and `off` as you type the command.
 
 ## A worktree per thread
 
-Turn on the **Worktree per thread** setting in `/config` and each agent the main chat starts runs in a git worktree of its own, so two threads can't collide on a file. The catch is that their edits land in separate worktrees on separate branches, and you merge them back yourself. It needs a git repository and is off by default. Forks, and agents that already ask for an isolation of their own, are left as they are.
+Turn on the **Worktree per thread** setting in `/config`, or the worktree row in the pane's Settings tab, and each agent the main chat starts runs in a git worktree of its own, so two threads can't collide on a file. The catch is that their edits land in separate worktrees on separate branches, and you merge them back yourself. It needs a git repository and is off by default. Forks, and agents that already ask for an isolation of their own, are left as they are.
 
 ## The band
 
-The band above the prompt shows a count of your threads, such as `⟳ 3 working · 5 idle`. A count of zero is left out and resolved threads aren't counted. While threads is on the band stays up, reading `⟳ no open threads` when nothing is working or idle; with threads off it is hidden. Press it to open the pane. When other plugins draw bands too, theirs keep their order at the top, and the bands from this marketplace sit below them with gitsight first and threads last, nearest the prompt.
+The band above the prompt looks like gitsight's: a dim rule, then one row.
+
+```
+──────────────────────────────────────────────────────────────
+⟳ threads  ·  3 working  ·  5 idle                      • 2 new
+```
+
+Each part is its own button. `⟳ threads` opens the pane, and `3 working` or `5 idle` opens it on that tab, at its first thread. A count of zero is left out and resolved threads aren't counted. When a working or idle thread has new output you haven't seen, `• 2 new` shows at the right and opens the first of them. Otherwise the right side is empty. While threads is on the band stays up, reading `⟳ threads  ·  no open threads` when nothing is working or idle; with threads off it is hidden. When other plugins draw bands too, theirs keep their order at the top, and the bands from this marketplace sit below them with gitsight first and threads last, nearest the prompt.
 
 ## The pane
 
-`/threads` opens the pane. It docks beside the transcript when the terminal is at least 110 columns wide, and opens full screen when it's narrower.
+`/threads` opens the pane. It docks beside the transcript when the terminal is at least 110 columns wide, and opens full screen when it's narrower. It is laid out like gitsight's: a dim rule, the tabs, a dim rule, the body, then a rule and the keys you can press. In the terminal the body scrolls while the tabs and the key line stay put. When the pane sits above the prompt, a `[⤢ Full screen]` button at the bottom right opens it over the whole window, on the same tab or thread.
 
-- **List**: threads grouped as Working and Idle, newest first, each with its latest status line and age. A thread that keeps a todo list shows its progress before the status line, such as `●●○○ 2/4`, taken from its latest TodoWrite. A working thread's `●` is in the accent color. A thread with new output since you last opened it shows a `•` in place of its age. Resolved threads fold into one `RESOLVED 3 ›` row; press it to show them, one dim line each.
-- **Thread**: the todo progress under its title, what you and the thread have said, with each run of tool calls between messages folded into one dim line (`· 6 tool calls`, or `· 3 × Edit` when they were all one tool), a Resolve or Reopen button, and a box to send it a message. A message you send there goes straight to the thread, so you can steer work that is under way, and it shows as your own words. Messaging a resolved thread from there reopens it.
+```
+──────────────────────────────────────────
+ ● Working 2   ○ Idle 1   ✓ Resolved 4   ⚙ Settings
+──────────────────────────────────────────
 
-Docked, Escape goes back from a thread to the list, and closes the pane from the list. Full screen, Escape closes the pane; use Back to return to the list.
+▌● Fix the login form                   •
+▌  ●●○○ 2/4 Reading the form.
+
+ ● Add a dark theme                    3m
+   Writing the theme tokens.
+──────────────────────────────────────────
+←→ tabs · ↑↓ move · enter open · esc close
+```
+
+### Tabs
+
+- **Working**, **Idle** and **Resolved** each list their threads, newest first, with the count on the tab. The open tab is drawn inverse. As the pane narrows the tabs drop their icons, then every word but the open tab's. A tab with no threads says so. `←→` moves between tabs. `/threads` opens on Working, or on Idle when nothing is working, or else on the tab you had open last.
+- Each thread is two lines: its mark, title and age, then its latest status line. A thread that keeps a todo list shows its progress before the status line, such as `●●○○ 2/4`, taken from its latest TodoWrite. A working thread's `●` is in the selection color, the same color gitsight uses for what is on. A working or idle thread with new output since you last opened it shows a `•` in place of its age. Resolved threads are drawn dim and keep their age, since their report already reached the main chat.
+- **Settings** has one row per setting, each with a dim line under it saying what it does. A setting that is on reads `● …` in bold; one that is off reads `○ …`. Press Enter on a row to flip it.
+
+| Setting | What it does |
+|---|---|
+| Threads on | Routing note, background start, worktrees and strict mode. The same switch as `/threads on` and `/threads off`, and like them it lasts for the session. |
+| Run agents in the background | Every agent the main chat starts runs in the background, so the chat stays free. |
+| Mark threads resolved when they report | A run that finishes and reports to the main chat moves to Resolved. Off, it stays in Idle until you resolve it. |
+| Strict: keep changes out of the main chat | See [Strict mode](#strict-mode). |
+| A worktree for each thread | See [A worktree per thread](#a-worktree-per-thread). |
+
+The last four are kept between sessions. A row you haven't changed follows `/config` (for Strict and the worktree) or its default (on, for the other two). Set a row back to match `/config` and it follows `/config` again.
+
+### A thread
+
+Pressing a thread opens it in place of the tabs. `[‹ Back]` at the top left returns to the tab you came from, and `[✓ Resolve]` or `[↺ Reopen]` at the right resolves or reopens it by hand. Under them are its title and todo progress, then what you and the thread have said, with each run of tool calls between messages folded into one dim line (`· 6 tool calls`, or `· 3 × Edit` when they were all one tool). At the bottom is a box with a round border, lit in the selection color while it has the focus, for sending the thread a message. A message you send there goes straight to the thread, so you can steer work that is under way, and it shows as your own words. Messaging a resolved thread from there reopens it.
+
+Docked, Escape goes back from a thread to its tab, and closes the pane from a tab. Full screen, Escape closes the pane; use Back to return to the tab.
 
 ## Reports in the main chat
 

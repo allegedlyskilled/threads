@@ -2,15 +2,21 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import type { Thread } from '../types'
 import { COORDINATOR, STRICT } from './model'
-import { orderBands } from './register'
+import { orderBands, stepTab } from './register'
 
 // Stubs the engine under the mod's hooks; `reached` collects the tool calls that got past them.
 // `live` is what agent.list answers; `said` maps an agent id to its last assistant text.
 // `tick()` runs one 2 s poll; `saved()` is the threads atom as last written; `sent` collects session.send calls.
 // `transcripts()` counts transcript writes; `spawned` collects agent.spawn calls as they reach the engine.
-// `more` is read after each thread's stock rows.
-async function start($: any, on: any, reached: any[] = [], live: any[] = [], said: Record<string, string> = {}, sent: any[] = [], spawned: any[] = [], more: any[] = []) {
+// `opened` and `placements` record ui.open calls; `focused` the keys ui.focus was asked for.
+// `more` is read after each thread's stock rows; `stored` is the plugin's $.store.
+async function start($: any, on: any, reached: any[] = [], live: any[] = [], said: Record<string, string> = {}, sent: any[] = [], spawned: any[] = [], more: any[] = [], stored: Record<string, unknown> = {}) {
   const clock = mock.clock(on)
+  on('store.get', (_: unknown, e: { key: string }) => ({ value: stored[e.key] }))
+  on('store.set', (_: unknown, e: { key: string; value: unknown }) => {
+    stored[e.key] = e.value
+    return { value: undefined }
+  })
   let threads: Thread[] = []
   let transcripts = 0
   on('state.set', (_: unknown, e: { key: string; value: unknown }, next: any) => {
@@ -33,12 +39,19 @@ async function start($: any, on: any, reached: any[] = [], live: any[] = [], sai
     return { isDelivered: true }
   })
   const opened: string[] = []
-  on('ui.open', (_: unknown, e: { id: string }) => {
+  const placements: (string | undefined)[] = []
+  on('ui.open', (_: unknown, e: { id: string; placement?: string }) => {
     opened.push(e.id)
+    placements.push(e.placement)
     return { value: { isPlaced: true } }
   })
   on('ui.close', () => ({ value: undefined }))
-  on('ui.focus', () => ({ value: undefined }))
+  const focused: string[] = []
+  // `plugin: '*'`: a hook that names no plugin doesn't hear the focus land on another plugin's element.
+  on('ui.focus', { plugin: '*' }, (_: unknown, e: { element?: string }) => {
+    if (e.element) focused.push(e.element)
+    return {}
+  })
   on('ui.scroll', () => ({ value: undefined }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('prompt.submit', (_: unknown, e: { text: string; context?: string[] }) => ({ text: e.text, context: e.context }))
@@ -53,7 +66,7 @@ async function start($: any, on: any, reached: any[] = [], live: any[] = [], sai
     return { model: 'm', agentId: 'a9' }
   })
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
-  return { tick: () => clock.advance(2000), saved: () => threads, transcripts: () => transcripts, opened }
+  return { tick: () => clock.advance(2000), saved: () => threads, transcripts: () => transcripts, opened, placements, focused }
 }
 
 const typed = (text: string, more: object = {}) => ({ text, wait: false, origin: { kind: 'composer' }, ...more })
@@ -342,16 +355,92 @@ const PANE = {
   props: { title: 'Threads', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
 } as const
 
-test('pane groups threads', async ($, on) => {
+// Opens the pane as /threads does (on Working, else Idle, else the last tab), then draws it.
+async function pane($: any, props: object = {}) {
+  await $.command.run({ command: 'threads', args: '', presentation: { columns: 120 } } as any)
+  return $.ui.mount({ ...PANE, props: { ...PANE.props, ...props } } as any)
+}
+const tabTexts = async (ui: any) => (await ui.findAll({ type: 'Text', text: /^ .+ $/ })).map((t: any) => t.text.trim())
+
+test('the pane has a tab per group with its count, then Settings; the open one is marked', async ($, on) => {
   const { tick } = await start($, on, [], [{ ...login, status: 'running' }, { ...login, id: 'a2', description: 'Add a dark theme' }])
   await tick()
   await $.agent.report(report({ agentId: 'a2' }) as any)
-  const ui = await $.ui.mount(PANE as any)
+  const ui = await pane($)
 
-  expect(await ui.find({ type: 'Text', text: /^WORKING 1$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^RESOLVED 1 ›$/ })).toBeDefined()
-  expect(await ui.find({ text: /^IDLE/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /↑↓ move · enter open · esc close/ })).toBeDefined()
+  expect(await tabTexts(ui)).toEqual(['● Working 1', '○ Idle 0', '✓ Resolved 1', '⚙ Settings'])
+  const open = await ui.find({ type: 'Text', text: ' ● Working 1 ' })
+  expect(open?.props.backgroundColor).toBe('permission')
+  expect(open?.props.bold).toBe(true)
+  expect(await ui.find({ key: 'row:a1' })).toBeDefined()
+  expect(await ui.find({ key: 'row:a2' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: '←→ tabs · ↑↓ move · enter open · esc close' })).toBeDefined()
+})
+
+test('the tab row drops icons, then words but the open one, as the pane narrows', async ($, on) => {
+  const { tick } = await start($, on, [], [{ ...login, status: 'running' }])
+  await tick()
+  const ui = await pane($, { bodyColumns: 50 })
+  expect(await tabTexts(ui)).toEqual(['Working 1', 'Idle 0', 'Resolved 0', 'Settings'])
+  await ui.unmount()
+  expect(await tabTexts(await pane($, { bodyColumns: 40 }))).toEqual(['Working 1', '○ 0', '✓ 0', '⚙'])
+})
+
+// A test can't raise ui.key for a Pane, so the step ←→ take is tested on its own.
+test('←→ step to the next tab and wrap around at either end', () => {
+  expect(stepTab('working', 1)).toBe('idle')
+  expect(stepTab('settings', 1)).toBe('working')
+  expect(stepTab('working', -1)).toBe('settings')
+  expect(stepTab('resolved', -1)).toBe('idle')
+})
+
+test('a tab takes the focus to its first row, or to its own button when it has none, and says so', async ($, on) => {
+  const { tick, focused } = await start($, on, [], [{ ...login, status: 'running' }])
+  await tick()
+  const ui = await pane($)
+  expect(focused.at(-1)).toBe('row:a1')
+
+  await ui.press({ key: 'tab-idle' })
+  expect(await ui.find({ type: 'Text', text: ' ○ Idle 0 ' })).toMatchObject({ props: { backgroundColor: 'permission' } })
+  expect(await ui.find({ type: 'Text', text: 'Nothing idle' })).toBeDefined()
+  expect(focused.at(-1)).toBe('tab-idle')
+
+  await ui.press({ key: 'tab-settings' })
+  expect(focused.at(-1)).toBe('set:on')
+  expect(await ui.find({ type: 'Text', text: '←→ tabs · ↑↓ move · enter toggle · esc close' })).toBeDefined()
+
+  await ui.press({ key: 'tab-resolved' })
+  expect(await ui.find({ type: 'Text', text: 'Nothing resolved yet' })).toBeDefined()
+})
+
+test('a tab name stored by an older version falls back to Working', async ($, on) => {
+  on('state.get', (_: unknown, e: { key: string }, next: any) => (e.key === 'tab' ? { value: { value: 'changes', version: 1 } } : next(e)))
+  const { tick } = await start($, on, [], [{ ...login, status: 'running' }])
+  await tick()
+  const ui = await $.ui.mount(PANE as any)
+  expect(await ui.find({ type: 'Text', text: ' ● Working 1 ' })).toBeDefined()
+  expect(await ui.find({ key: 'row:a1' })).toBeDefined()
+})
+
+test('/threads opens on Working, else Idle, else the tab last open', async ($, on) => {
+  const live: any[] = [login]
+  const { tick, saved } = await start($, on, [], live)
+  await tick()
+  let ui = await pane($)
+  expect(await ui.find({ type: 'Text', text: ' ○ Idle 1 ' })).toMatchObject({ props: { backgroundColor: 'permission' } })
+
+  await $.agent.report(report() as any)
+  expect(saved()[0]!.isResolved).toBe(true)
+  await ui.press({ key: 'tab-settings' })
+  await ui.unmount()
+  ui = await pane($)
+  expect(await ui.find({ key: 'set:on' })).toBeDefined()
+
+  live.push({ ...login, id: 'a2', description: 'Add a dark theme', status: 'running' })
+  await tick()
+  await ui.unmount()
+  ui = await pane($)
+  expect(await ui.find({ key: 'row:a2' })).toBeDefined()
 })
 
 test('a row is two lines: mark, title and age, then the status line on its own', async ($, on) => {
@@ -375,10 +464,12 @@ test('the list and the thread view draw on every surface', async ($, on) => {
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile']) {
     const ui = await $.ui.mount({ ...PANE, surface } as any)
     await ui.drawn()
-    await ui.press({ key: 'resolved' })
+    await ui.press({ key: 'tab-resolved' })
     await ui.drawn()
     expect(await ui.find({ key: 'row:a2' })).toBeDefined()
-    await ui.press({ key: 'resolved' })
+    await ui.press({ key: 'tab-settings' })
+    await ui.drawn()
+    await ui.press({ key: 'tab-working' })
     await ui.press({ key: 'row:a1' })
     await ui.drawn()
     await ui.press({ key: 'back' })
@@ -390,7 +481,7 @@ test('steer sends to the open thread', async ($, on) => {
   const sent: any[] = []
   const { tick } = await start($, on, [], [login], { a1: 'Fixed the login form.' }, sent)
   await tick()
-  const ui = await $.ui.mount(PANE as any)
+  const ui = await pane($)
   await ui.press({ key: 'row:a1' })
   expect(await ui.find({ type: 'Text', text: /Start on it/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Fixed the login form\./ })).toBeDefined()
@@ -402,32 +493,43 @@ test('steer sends to the open thread', async ($, on) => {
   expect(sent[0].text).toMatch(/Use the blue one$/)
 })
 
-test('the thread view resolves and reopens', async ($, on) => {
-  const { tick, saved } = await start($, on, [], [login])
+test('the thread view resolves and reopens, and Back returns to the tab it came from', async ($, on) => {
+  const { tick, saved, focused } = await start($, on, [], [login])
   await tick()
-  const ui = await $.ui.mount(PANE as any)
+  const ui = await pane($)
   await ui.press({ key: 'row:a1' })
+  expect(await ui.find({ type: 'Text', text: '[‹ Back]' })).toMatchObject({ props: { bold: true, color: 'permission' } })
+  expect((await ui.find({ key: 'resolve' }))?.text).toBe('[✓ Resolve]')
   await ui.press({ key: 'resolve' })
   expect(saved()[0]!.isResolved).toBe(true)
-  expect((await ui.find({ key: 'resolve' }))?.text).toBe('Reopen')
+  expect((await ui.find({ key: 'resolve' }))?.text).toBe('[↺ Reopen]')
 
+  // Resolved meanwhile, so it has left Idle: the tab's own button takes the focus.
   await ui.press({ key: 'back' })
-  expect(await ui.find({ type: 'Text', text: /^RESOLVED 1 ›$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: ' ○ Idle 0 ' })).toMatchObject({ props: { backgroundColor: 'permission' } })
+  expect(focused.at(-1)).toBe('tab-idle')
+
+  await ui.press({ key: 'tab-resolved' })
+  await ui.press({ key: 'row:a1' })
+  await ui.press({ key: 'back' })
+  expect(await ui.find({ key: 'row:a1' })).toBeDefined()
+  expect(focused.at(-1)).toBe('row:a1')
 })
 
-test('working is drawn in the accent color; amber is kept for what needs the person', async ($, on) => {
-  const { tick } = await start($, on, [], [{ ...login, status: 'running' }])
+test('working is drawn in the selection color, as gitsight marks what is on; amber is kept for what needs the person', async ($, on) => {
+  const { tick } = await start($, on, [], [{ ...login, status: 'running' }], { a1: 'Reading the form.' })
   await tick()
-  const ui = await $.ui.mount(PANE as any)
-  const mark = await ui.find({ type: 'Text', text: '●' })
-  expect(mark?.props.color).toBe('suggestion')
+  const ui = await pane($)
+  const mark = await ui.find({ type: 'Text', text: /^●$/ })
+  expect(mark?.props.color).toBe('permission')
+  expect(await ui.find({ type: 'Text', text: '•' })).toMatchObject({ props: { color: 'suggestion' } })
 })
 
 test('new output shows a dot in place of the age until the thread is opened', async ($, on) => {
   const said = { a1: 'Reading the form.' }
   const { tick, saved } = await start($, on, [], [{ ...login, status: 'running' }], said)
   await tick()
-  const ui = await $.ui.mount(PANE as any)
+  const ui = await pane($)
   expect(await ui.find({ type: 'Text', text: '•' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'now' })).toBeUndefined()
 
@@ -445,32 +547,34 @@ test('new output shows a dot in place of the age until the thread is opened', as
   expect(await ui.find({ type: 'Text', text: '•' })).toBeDefined()
 })
 
-test('resolved threads fold into one row that opens to a dim line each', async ($, on) => {
+test('resolved threads have their own tab, drawn dim', async ($, on) => {
   const { tick } = await start($, on, [], [login, { ...login, id: 'a2', description: 'Add a dark theme' }, { ...login, id: 'a3', description: 'Tidy the CSS', status: 'running' }], { a2: 'Added it.' })
   await tick()
   await $.agent.report(report() as any)
   await $.agent.report(report({ agentId: 'a2' }) as any)
-  const ui = await $.ui.mount(PANE as any)
+  const ui = await pane($)
   expect(await ui.find({ key: 'row:a1' })).toBeUndefined()
 
-  await ui.press({ key: 'resolved' })
-  expect(await ui.find({ type: 'Text', text: /^RESOLVED 2 ⌄$/ })).toBeDefined()
+  await ui.press({ key: 'tab-resolved' })
+  expect(await ui.find({ type: 'Text', text: ' ✓ Resolved 2 ' })).toBeDefined()
   expect((await ui.find({ key: 'row:a2' }))?.props.label).toBe('Add a dark theme')
-  // One line: no status line under a resolved thread.
-  expect(await ui.find({ type: 'Text', text: 'Added it.' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Add a dark theme' })).toMatchObject({ props: { dimColor: true } })
+  // Its output is unopened, but it reached the main chat with the report: an age, not a dot, as the band counts it.
+  expect(await ui.find({ type: 'Text', text: /^•$/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'now' })).toBeDefined()
+  expect(await ui.find({ key: 'row:a3' })).toBeUndefined()
 
   await ui.press({ key: 'row:a2' })
   expect(await ui.find({ key: 'steer' })).toBeDefined()
   await ui.press({ key: 'back' })
-  await ui.press({ key: 'resolved' })
-  expect(await ui.find({ key: 'row:a2' })).toBeUndefined()
+  expect(await ui.find({ key: 'row:a2' })).toBeDefined()
 })
 
 test('a thread stored before 0.3.0, with no seen or output time, reads as seen', async ($, on) => {
   const old = { id: 'a1', title: 'Fix the login form', status: 'idle', isResolved: false, line: 'Fixed it.', at: 0 }
   on('state.get', (_: unknown, e: { key: string }, next: any) => (e.key === 'threads' ? { value: { value: [old], version: 1 } } : next(e)))
   await start($, on)
-  const ui = await $.ui.mount(PANE as any)
+  const ui = await pane($)
   expect(await ui.find({ type: 'Text', text: 'Fix the login form' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '•' })).toBeUndefined()
 })
@@ -479,7 +583,7 @@ test('what the person typed in the pane shows as their own words, without the no
   const typedRow = { role: 'user', text: 'From the person, typed into the threads pane:\n\nUse the blue one', toolUses: [] }
   const { tick } = await start($, on, [], [login], {}, [], [], [typedRow])
   await tick()
-  const ui = await $.ui.mount(PANE as any)
+  const ui = await pane($)
   await ui.press({ key: 'row:a1' })
   const mine = await ui.find({ type: 'Text', text: 'Use the blue one' })
   expect(mine).toBeDefined()
@@ -492,8 +596,8 @@ test('a resolved thread says how to reopen it, and a message from the pane reope
   const { tick, saved } = await start($, on, [], [login], {}, sent)
   await tick()
   await $.agent.report(report() as any)
-  const ui = await $.ui.mount(PANE as any)
-  await ui.press({ key: 'resolved' })
+  const ui = await pane($)
+  await ui.press({ key: 'tab-resolved' })
   await ui.press({ key: 'row:a1' })
   expect((await ui.find({ key: 'steer' }))?.props.placeholder).toBe('Resolved · message it to reopen')
 
@@ -518,8 +622,8 @@ test("a thread's latest todo list shows as pips before its status line and in th
   more.length = 0
   await tick()
   expect(saved()[0]!.steps).toEqual({ done: 2, total: 4 })
-  const ui = await $.ui.mount(PANE as any)
-  const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+  const ui = await pane($)
+  const texts = (await ui.findAll({ type: 'Text' })).map((t: { text: string }) => t.text)
   expect(texts.indexOf('●●○○ 2/4')).toBe(texts.indexOf('Reading the form.') - 1)
 
   await ui.press({ key: 'row:a1' })
@@ -530,7 +634,7 @@ test('a thread with no todo list shows no pips', async ($, on) => {
   const { tick, saved } = await start($, on, [], [{ ...login, status: 'running' }], { a1: 'Reading the form.' })
   await tick()
   expect(saved()[0]!.steps).toBeUndefined()
-  const ui = await $.ui.mount(PANE as any)
+  const ui = await pane($)
   expect(await ui.find({ type: 'Text', text: /\d+\/\d+/ })).toBeUndefined()
   await ui.press({ key: 'row:a1' })
   expect(await ui.find({ type: 'Text', text: /\d+\/\d+/ })).toBeUndefined()
@@ -548,7 +652,7 @@ test('an unchanged transcript is not rewritten, and a closed pane stops reading'
   const { tick, transcripts } = await start($, on, [], [login], said)
   await tick()
   await $.command.run({ command: 'threads', args: '', presentation: { columns: 120 } } as any)
-  const ui = await $.ui.mount(PANE as any)
+  const ui = await pane($)
   await ui.press({ key: 'row:a1' })
   const written = transcripts()
 
@@ -570,9 +674,9 @@ test('the thread view folds each run of tool calls into one dim line', async ($,
   const more: any[] = [results, calls('Grep', 'Edit'), { role: 'assistant', text: 'Fixed the button.', toolUses: [] }, calls('Edit'), results, calls('Edit', 'Edit')]
   const { tick, transcripts } = await start($, on, [], [{ ...login, status: 'running' }], { a1: 'Reading the form.' }, [], [], more)
   await tick()
-  const ui = await $.ui.mount(PANE as any)
+  const ui = await pane($)
   await ui.press({ key: 'row:a1' })
-  const lines = async () => (await ui.findAll({ type: 'Text' })).map(t => t.text).filter(t => /^· |\.$|Start on it/.test(t))
+  const lines = async () => (await ui.findAll({ type: 'Text' })).map((t: { text: string }) => t.text).filter((t: string) => /^· |\.$|Start on it/.test(t))
   // The stock Read, then a result row that doesn't split the run, then Grep and Edit.
   expect(await lines()).toEqual(['Start on it', 'Reading the form.', '· 3 tool calls', 'Fixed the button.', '· 3 × Edit'])
 
@@ -591,7 +695,7 @@ test('the thread view folds each run of tool calls into one dim line', async ($,
 test('a single tool call reads as one call of that tool', async ($, on) => {
   const { tick } = await start($, on, [], [login], { a1: 'Fixed the login form.' })
   await tick()
-  const ui = await $.ui.mount(PANE as any)
+  const ui = await pane($)
   await ui.press({ key: 'row:a1' })
   expect(await ui.find({ type: 'Text', text: '· 1 × Read' })).toBeDefined()
 })
@@ -600,11 +704,170 @@ test('blank steer is not sent', async ($, on) => {
   const sent: any[] = []
   const { tick } = await start($, on, [], [login], {}, sent)
   await tick()
-  const ui = await $.ui.mount(PANE as any)
+  const ui = await pane($)
   await ui.press({ key: 'row:a1' })
   await ui.input({ key: 'steer', text: '   ' })
 
   expect(sent).toHaveLength(0)
+})
+
+const steerBox = async (ui: any) => (await ui.findAll({ type: 'Box' })).find((b: any) => b.props.borderStyle === 'round')
+
+// Opening a thread puts the ring in the box. The ring leaving it by the person's keys reaches the
+// ui.focus hook, which a test can't raise for a Pane.
+test('the steer box has a round border in the selection color while it has the focus', async ($, on) => {
+  const { tick } = await start($, on, [], [login])
+  await tick()
+  const ui = await pane($)
+  await ui.press({ key: 'row:a1' })
+  expect((await steerBox(ui))?.props).toMatchObject({ borderColor: 'permission', borderDimColor: false })
+
+  await ui.press({ key: 'back' })
+  await ui.press({ key: 'row:a1' })
+  expect((await steerBox(ui))?.props.borderColor).toBe('permission')
+})
+
+test('the thread view hints at its keys; full screen, Esc closes rather than going back', async ($, on) => {
+  const { tick } = await start($, on, [], [login])
+  await tick()
+  const docked = await pane($)
+  await docked.press({ key: 'row:a1' })
+  expect(await docked.find({ type: 'Text', text: 'enter send · esc back' })).toBeDefined()
+  await docked.unmount()
+
+  const full = await pane($, { placement: 'full' })
+  await full.press({ key: 'row:a1' })
+  expect(await full.find({ type: 'Text', text: 'enter send · esc close' })).toBeDefined()
+  expect(await full.find({ key: 'full' })).toBeUndefined()
+})
+
+test('inline, the footer offers full screen, which keeps the open thread and what was typed', async ($, on) => {
+  const { tick, placements } = await start($, on, [], [login])
+  await tick()
+  const ui = await pane($, { placement: 'inline', isPromptCovered: false })
+  expect(await ui.find({ type: 'Text', text: '[⤢ Full screen]' })).toMatchObject({ props: { bold: true, color: 'permission' } })
+  await ui.press({ key: 'row:a1' })
+  await ui.input({ key: 'steer', text: 'Use the blue', kind: 'change' })
+
+  await ui.press({ key: 'full' })
+  expect(placements.at(-1)).toBe('full')
+  expect((await ui.find({ key: 'steer' }))?.props.value).toBe('Use the blue')
+})
+
+const settingsTab = async ($: any) => {
+  const ui = await pane($)
+  await ui.press({ key: 'tab-settings' })
+  return ui
+}
+
+test('Settings lists each setting: what is on bold in the selection color, a dim line under each', async ($, on) => {
+  await start($, on)
+  const ui = await settingsTab($)
+  expect(await ui.find({ type: 'Text', text: '● Threads on' })).toMatchObject({ props: { bold: true, color: 'permission' } })
+  expect(await ui.find({ type: 'Text', text: '● Run agents in the background' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '● Mark threads resolved when they report' })).toBeDefined()
+  expect((await ui.find({ key: 'set:isStrict' }))?.text).toBe('○ Strict: keep changes out of the main chat')
+  expect((await ui.find({ key: 'set:isWorktree' }))?.props.dimColor).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /^ {2}Each new thread works in a git worktree/ })).toMatchObject({ props: { dimColor: true } })
+})
+
+test('the Threads on row is the /threads switch', async ($, on) => {
+  await start($, on)
+  const ui = await settingsTab($)
+  await ui.press({ key: 'set:on' })
+  const r: any = await $.prompt.submit(typed('Add a dark theme') as any)
+  expect(r.context ?? []).not.toContain(COORDINATOR)
+  expect((await ui.find({ key: 'set:on' }))?.text).toBe('○ Threads on')
+  await $.command.run({ command: 'threads', args: 'on' } as any)
+  expect(await ui.find({ type: 'Text', text: '● Threads on' })).toBeDefined()
+})
+
+test('background off: agents the main chat starts run as asked', async ($, on) => {
+  const spawned: any[] = []
+  await start($, on, [], [], {}, [], spawned)
+  const ui = await settingsTab($)
+  await ui.press({ key: 'set:isBackground' })
+  await $.agent.spawn(spawn() as any)
+  expect(spawned.map(s => s.background)).toEqual([false])
+})
+
+test('auto-resolve off: a finished report leaves its thread idle', async ($, on) => {
+  const { tick, saved } = await start($, on, [], [login])
+  await tick()
+  const ui = await settingsTab($)
+  await ui.press({ key: 'set:isAutoResolve' })
+  await $.agent.report(report() as any)
+  expect(saved()[0]!.isResolved).toBe(false)
+})
+
+test('strict turned on in Settings denies main-loop changes and says so in the routing note', async ($, on) => {
+  const reached: any[] = []
+  await start($, on, reached)
+  const ui = await settingsTab($)
+  await ui.press({ key: 'set:isStrict' })
+  const r: any = await $.tool.call({ tool: 'Edit', file_path: '/w/a.ts', old_string: 'a', new_string: 'b' } as any)
+  expect(r.text).toMatch(/threads: strict mode/)
+  expect(reached).toHaveLength(0)
+  expect((await $.prompt.submit(typed('Fix the typo') as any) as any).context).toContain(`${COORDINATOR}\n${STRICT}`)
+
+  await ui.press({ key: 'set:isStrict' })
+  await $.tool.call({ tool: 'Edit', file_path: '/w/a.ts', old_string: 'a', new_string: 'b' } as any)
+  expect(reached.map(c => c.tool)).toEqual(['Edit'])
+})
+
+test('strict from /config can be turned off in Settings', strict, async ($, on) => {
+  const reached: any[] = []
+  await start($, on, reached)
+  const ui = await settingsTab($)
+  expect(await ui.find({ type: 'Text', text: '● Strict: keep changes out of the main chat' })).toBeDefined()
+  await ui.press({ key: 'set:isStrict' })
+  await $.tool.call({ tool: 'Edit', file_path: '/w/a.ts', old_string: 'a', new_string: 'b' } as any)
+  expect(reached.map(c => c.tool)).toEqual(['Edit'])
+})
+
+const unreadable = (on: any) =>
+  on('state.get', (_: unknown, e: { key: string }, next: any) => {
+    if (e.key === 'settings') throw new Error('state unreadable')
+    return next(e)
+  })
+
+test('when the settings cannot be read, strict from /config still denies', strict, async ($, on) => {
+  unreadable(on)
+  const reached: any[] = []
+  await start($, on, reached)
+  const r: any = await $.tool.check({ tool: 'Bash', input: { command: 'rm a.ts' } } as any)
+  expect(r.decision).toBe('deny')
+})
+
+test('when the settings cannot be read and /config left strict off, changes pass', async ($, on) => {
+  unreadable(on)
+  await start($, on)
+  const r: any = await $.tool.check({ tool: 'Bash', input: { command: 'rm a.ts' } } as any)
+  expect(r.decision).toBe('allow')
+})
+
+test('worktree turned on in Settings gives a main-chat agent a worktree', async ($, on) => {
+  const reached: any[] = []
+  await start($, on, reached)
+  const ui = await settingsTab($)
+  await ui.press({ key: 'set:isWorktree' })
+  await $.tool.call({ tool: 'Agent', description: 'Fix the login form', prompt: 'Fix it' } as any)
+  expect(reached[0].isolation).toBe('worktree')
+})
+
+test('a setting is kept in the store only while it differs from /config, and read back next session', async ($, on) => {
+  const stored: Record<string, unknown> = { settings: { isAutoResolve: false } }
+  const { tick, saved } = await start($, on, [], [login], {}, [], [], [], stored)
+  await tick()
+  await $.agent.report(report() as any)
+  expect(saved()[0]!.isResolved).toBe(false)
+
+  const ui = await settingsTab($)
+  await ui.press({ key: 'set:isWorktree' })
+  expect(stored.settings).toEqual({ isAutoResolve: false, isWorktree: true })
+  await ui.press({ key: 'set:isWorktree' })
+  await ui.press({ key: 'set:isAutoResolve' })
+  expect(stored.settings).toEqual({})
 })
 
 const notice = (task: object | undefined, kind = 'task-notification') => ({
@@ -652,14 +915,42 @@ const BAND = {
   props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 40, bodyColumns: 80, scroll: { offset: 0, bodyRows: 40 }, view: {} },
 } as const
 
-test('band shows counts', async ($, on) => {
+// The band as shown, in order: each Text, and each Button drawn from its label alone (one holding a
+// Text is found again as that Text, so it is skipped).
+async function bandText(ui: any) {
+  const nodes = (await ui.findAll({})).filter((n: any) => n.type === 'Text' || n.type === 'Button')
+  return nodes.filter((n: any, i: number) => n.type === 'Text' || nodes[i + 1]?.type !== 'Text' || nodes[i + 1].text !== n.text).map((n: any) => n.text)
+}
+
+test('band is a dim rule over one row: the name, then each count its own button', async ($, on) => {
   const work = (id: string, status: string) => ({ ...login, id, description: `Task ${id}`, status })
   const live = [work('w1', 'running'), work('w2', 'running'), work('w3', 'running'), ...['i1', 'i2', 'i3', 'i4', 'i5'].map(id => work(id, 'completed'))]
   const { tick } = await start($, on, [], live)
   await tick()
   const ui = await $.ui.mount(BAND as any)
-  expect(await ui.find({ type: 'Text', text: /⟳ 3 working · 5 idle/ })).toBeDefined()
+  const texts = await bandText(ui)
+  expect(texts[0]).toMatch(/^─{90}$/)
+  expect(texts.slice(1)).toEqual(['⟳ threads', '  ·  ', '3 working', '  ·  ', '5 idle'])
+  expect(await ui.find({ type: 'Text', text: '⟳ threads' })).toMatchObject({ props: { bold: true } })
+  expect(await ui.find({ key: 'new' })).toBeUndefined()
   await ui.unmount()
+})
+
+test('each count opens the pane on its tab, at its first row', async ($, on) => {
+  const live = [{ ...login, status: 'running' }, { ...login, id: 'a2', description: 'Add a dark theme' }]
+  const { tick, focused, placements } = await start($, on, [], live)
+  await tick()
+  const ui = await $.ui.mount(BAND as any)
+  await ui.press({ key: 'idle' })
+  expect(focused.at(-1)).toBe('row:a2')
+  await ui.press({ key: 'working' })
+  expect(focused.at(-1)).toBe('row:a1')
+  // Under 110 columns there's no room to dock, so the pane opens full screen.
+  expect(placements).toEqual(['full', 'full'])
+  const wide = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: 140 } } as any)
+  await wide.press({ key: 'threads' })
+  expect(placements.at(-1)).toBeUndefined()
+  expect(focused.at(-1)).toBe('row:a1')
 })
 
 test('band leaves out a zero count and resolved threads', async ($, on) => {
@@ -667,7 +958,7 @@ test('band leaves out a zero count and resolved threads', async ($, on) => {
   await tick()
   await $.agent.report(report({ agentId: 'a2' }) as any)
   const ui = await $.ui.mount(BAND as any)
-  expect(await ui.find({ type: 'Text', text: /⟳ 1 idle$/ })).toBeDefined()
+  expect((await bandText(ui)).slice(1)).toEqual(['⟳ threads', '  ·  ', '1 idle'])
   await ui.unmount()
 })
 
@@ -675,8 +966,27 @@ test('band stays up without open threads', async ($, on) => {
   const { tick } = await start($, on, [], [])
   await tick()
   const ui = await $.ui.mount(BAND as any)
-  expect(await ui.find({ type: 'Text', text: /⟳ no open threads$/ })).toBeDefined()
+  expect((await bandText(ui)).slice(1)).toEqual(['⟳ threads', '  ·  ', 'no open threads'])
+  expect(await ui.find({ type: 'Text', text: 'no open threads' })).toMatchObject({ props: { dimColor: true } })
   await ui.unmount()
+})
+
+test('new output in an open thread puts a button on the right that opens that thread; finished ones are not counted', async ($, on) => {
+  const live = [{ ...login, status: 'running' }, { ...login, id: 'a2', description: 'Add a dark theme' }, { ...login, id: 'a3', description: 'Tidy the CSS' }]
+  const { tick } = await start($, on, [], live, { a1: 'Reading the form.', a2: 'Added it.', a3: 'Tidied it.' })
+  await tick()
+  // a3 reports and resolves: its output reached the main chat, so it isn't new here.
+  await $.agent.report(report({ agentId: 'a3' }) as any)
+  const ui = await $.ui.mount(BAND as any)
+  expect((await ui.find({ key: 'new' }))?.props.label).toBe('• 2 new')
+
+  await ui.press({ key: 'new' })
+  const p = await $.ui.mount(PANE as any)
+  expect(await p.find({ key: 'steer' })).toBeDefined()
+  expect(await p.find({ type: 'Text', text: 'Fix the login form' })).toBeDefined()
+  expect((await ui.find({ key: 'new' }))?.props.label).toBe('• 1 new')
+  await ui.press({ key: 'new' })
+  expect(await ui.find({ key: 'new' })).toBeUndefined()
 })
 
 test('no band when off', async ($, on) => {

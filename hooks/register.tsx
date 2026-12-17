@@ -324,7 +324,7 @@ export const register: Register = (on, options) => {
             // Resolved is done work: one toggle row, and when open one dim line a thread with no status line.
             if (g === 'resolved')
               return [
-                <Box key={g} flexDirection="column">
+                <Box key="group:resolved" flexDirection="column">
                   <Button key="resolved" plain label={`Resolved ${rows.length}`} onPress={() => update($, showResolved, v => !v)}>
                     <Text dimColor bold>{`${name.toUpperCase()} ${rows.length} ${isResolvedOpen ? '⌄' : '›'}`}</Text>
                   </Button>

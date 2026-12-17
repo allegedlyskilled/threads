@@ -365,11 +365,16 @@ test('a row is two lines: mark, title and age, then the status line on its own',
 })
 
 test('the list and the thread view draw on every surface', async ($, on) => {
-  const { tick } = await start($, on, [], [{ ...login, status: 'running' }], { a1: 'Reading the form.' })
+  const { tick } = await start($, on, [], [{ ...login, status: 'running' }, { ...login, id: 'a2', description: 'Add a dark theme' }], { a1: 'Reading the form.' })
   await tick()
+  await $.agent.report(report({ agentId: 'a2' }) as any)
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile']) {
     const ui = await $.ui.mount({ ...PANE, surface } as any)
     await ui.drawn()
+    await ui.press({ key: 'resolved' })
+    await ui.drawn()
+    expect(await ui.find({ key: 'row:a2' })).toBeDefined()
+    await ui.press({ key: 'resolved' })
     await ui.press({ key: 'row:a1' })
     await ui.drawn()
     await ui.press({ key: 'back' })

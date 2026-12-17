@@ -11,6 +11,15 @@ export const picked = atom({ plugin: 'threads', key: 'picked' } as const, null a
 const transcript = atom({ plugin: 'threads', key: 'transcript' } as const, [] as { role: 'user' | 'assistant'; text: string }[])
 const draft = atom({ plugin: 'threads', key: 'draft' } as const, '')
 
+// shortcut: this list is copied in gitsight and threads; keep both in step, and add any new allegedlyskilled band mod to it.
+const BANDS = ['gitsight', 'threads']
+// An installed plugin may be named `name@marketplace`; the part before the @ is what BANDS lists.
+const bandRank = (r: { plugin: string }) => BANDS.indexOf(r.plugin.split('@')[0]!)
+// Every third-party row in its order, then ours in BANDS order. Idempotent, so both mods can run it.
+export function orderBands<R extends { plugin: string }>(rows: readonly R[]): R[] {
+  return [...rows.filter(r => bandRank(r) < 0), ...rows.filter(r => bandRank(r) >= 0).sort((a, b) => bandRank(a) - bandRank(b))]
+}
+
 const PANE = 'threads'
 // Below this many terminal columns the pane can't dock beside the transcript, so it opens full screen.
 const DOCK_COLUMNS = 110
@@ -222,12 +231,12 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  // Other plugins draw bands too; ours goes last, nearest the prompt, the rest kept in their order.
-  // shortcut: a plugin whose list hook sits inside ours in the chain still has the last say on order.
+  // Third-party bands stay on top in their order; ours sit below them in BANDS order. gitsight runs the same function.
+  // shortcut: a third-party list hook that sits inside ours in the chain still has the last say on order.
   on('ui.render', { component: 'AbovePromptList' }, ($, e, next) => {
     const rows = e.props.rows
-    if (!rows.some(r => r.plugin === 'threads')) return next(e)
-    return next({ ...e, props: { ...e.props, rows: [...rows.filter(r => r.plugin !== 'threads'), ...rows.filter(r => r.plugin === 'threads')] } })
+    if (!rows.some(r => bandRank(r) === BANDS.indexOf('threads'))) return next(e)
+    return next({ ...e, props: { ...e.props, rows: orderBands(rows) } })
   }).catch(($, e, next) => next(e))
 
   // One line of counts; resolved threads are done, so they aren't counted.

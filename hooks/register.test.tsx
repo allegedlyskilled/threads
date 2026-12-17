@@ -2,6 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import type { Thread } from '../types'
 import { COORDINATOR, STRICT } from './model'
+import { orderBands } from './register'
 
 // Stubs the engine under the mod's hooks; `reached` collects the tool calls that got past them.
 // `live` is what agent.list answers; `said` maps an agent id to its last assistant text.
@@ -496,10 +497,26 @@ async function stack($: any, on: any, plugins: string[]) {
   return got.map(r => r.plugin)
 }
 
-test('the threads row goes below every other band, the rest kept in order', async ($, on) => {
-  expect(await stack($, on, ['threads', 'ponytail', 'gitsight'])).toEqual(['ponytail', 'gitsight', 'threads'])
+test('the threads row goes below every third-party band, the rest kept in order', async ($, on) => {
+  expect(await stack($, on, ['threads', 'ponytail', 'other'])).toEqual(['ponytail', 'other', 'threads'])
+})
+
+test('our bands sit below third-party ones, gitsight then threads, whatever order they arrive in', async ($, on) => {
+  expect(await stack($, on, ['threads', 'ponytail', 'gitsight@allegedlyskilled', 'other'])).toEqual(['ponytail', 'other', 'gitsight@allegedlyskilled', 'threads'])
 })
 
 test('without a threads row the band is left as it came', async ($, on) => {
   expect(await stack($, on, ['gitsight', 'ponytail'])).toEqual(['gitsight', 'ponytail'])
+})
+
+test('orderBands is idempotent, drops nothing, and leaves a list with none of ours alone', () => {
+  const rows = (names: string[]) => names.map(plugin => ({ plugin }))
+  const names = (rs: { plugin: string }[]) => rs.map(r => r.plugin)
+  for (const input of [['threads', 'gitsight', 'ponytail'], ['gitsight', 'a', 'threads', 'b'], ['a', 'b']]) {
+    const once = orderBands(rows(input))
+    expect(names(once).slice().sort()).toEqual(input.slice().sort())
+    expect(names(orderBands(once))).toEqual(names(once))
+  }
+  expect(names(orderBands(rows(['threads', 'gitsight', 'ponytail'])))).toEqual(['ponytail', 'gitsight', 'threads'])
+  expect(names(orderBands(rows(['b', 'a'])))).toEqual(['b', 'a'])
 })

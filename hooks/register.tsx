@@ -543,13 +543,22 @@ export const register: Register = (on, options) => {
       const isResolvedOpen = await read($, showResolved)
       const inner = Math.max(20, width - 4)
       // As gitsight's sections: a dim capitalised title and count ruled to the edge; a toggle, if
-      // any, ends the rule at the right.
-      const section = (title: string, toggle?: { key: string; label: string; press: () => unknown }) => (
-        <Box width={inner} gap={1}>
-          <Text dimColor wrap="truncate-end">{`${title} ${'─'.repeat(Math.max(0, inner - title.length - 1 - (toggle ? 1 + toggle.label.length : 0)))}`}</Text>
-          {toggle && <Button key={toggle.key} plain dimColor label={toggle.label} onPress={toggle.press} />}
-        </Box>
-      )
+      // any, ends the rule at the right, and the whole row presses it.
+      const section = (title: string, toggle?: { key: string; label: string; press: () => unknown }) => {
+        const row = (
+          <Box width={inner} gap={1}>
+            <Text dimColor wrap="truncate-end">{`${title} ${'─'.repeat(Math.max(0, inner - title.length - 1 - (toggle ? 1 + toggle.label.length : 0)))}`}</Text>
+            {toggle && <Text dimColor>{toggle.label}</Text>}
+          </Box>
+        )
+        return toggle ? (
+          <Button key={toggle.key} plain label={`${title} ${toggle.label}`} onPress={toggle.press}>
+            {row}
+          </Button>
+        ) : (
+          row
+        )
+      }
       return frame(
         tabs,
         shown.length === 0 ? (

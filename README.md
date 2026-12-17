@@ -68,7 +68,7 @@ RESOLVED 4 ───────────────────────
 There are two tabs, **Threads** and **Settings**. The open tab is drawn inverse, and `←→` moves between them. As the pane narrows the tabs drop their icons, then Settings drops its word. `/threads` always opens on Threads.
 
 - **Threads** lists every thread, newest first, under a dim title for each group (Working, Idle, Resolved) with its count and a rule to the edge. The count on the tab is the working and idle threads together, as on the band. Each working or idle thread is two lines: its mark, title and age, then its latest status line. A thread that keeps a todo list shows its progress before the status line, such as `●●○○ 2/4`, taken from its latest TodoWrite. A working thread's `●` is in the selection color, the same color gitsight uses for what is on. A working or idle thread with new output since you last opened it shows a `•` in place of its age.
-- Resolved threads are folded by default. Press the `›` at the end of their rule to show them, one dim line each with its age, and `⌄` to fold them again.
+- Resolved threads are folded by default. Press their title row to show them, one dim line each with its age, and again to fold them.
 - **Settings** has one row per setting, each with a dim line under it saying what it does. A setting that is on reads `● …` in bold; one that is off reads `○ …`. Press Enter on a row to flip it.
 
 | Setting | What it does |

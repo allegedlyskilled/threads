@@ -387,7 +387,7 @@ test('the Threads tab groups every thread under a dim title ruled to the edge', 
   expect(working?.text).toHaveLength(76)
   // Resolved ends its rule with the toggle, leaving it a column and a gap.
   expect((await ui.find({ type: 'Text', text: /^RESOLVED 1 ─+$/ }))?.text).toHaveLength(74)
-  expect((await ui.find({ key: 'resolved' }))?.text).toBe('›')
+  expect((await ui.find({ key: 'resolved' }))?.text).toMatch(/^RESOLVED 1 ─+ ›$/)
   expect(await ui.find({ text: /^IDLE/ })).toBeUndefined()
 })
 
@@ -563,7 +563,7 @@ test('resolved threads fold into one group that opens to a dim line each', async
   expect(await ui.find({ key: 'row:a3' })).toBeDefined()
 
   await ui.press({ key: 'resolved' })
-  expect((await ui.find({ key: 'resolved' }))?.text).toBe('⌄')
+  expect((await ui.find({ key: 'resolved' }))?.text).toMatch(/ ⌄$/)
   expect((await ui.find({ key: 'row:a2' }))?.props.label).toBe('Add a dark theme')
   expect(await ui.find({ type: 'Text', text: 'Add a dark theme' })).toMatchObject({ props: { dimColor: true } })
   // One line: no status line under a resolved thread, and its age rather than a dot.

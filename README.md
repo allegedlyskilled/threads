@@ -34,7 +34,7 @@ The band above the prompt shows a count of your threads, such as `⟳ 3 working 
 `/threads` opens the pane. It docks beside the transcript when the terminal is at least 110 columns wide, and opens full screen when it's narrower.
 
 - **List**: threads grouped as Working and Idle, newest first, each with its latest status line and age. A thread that keeps a todo list shows its progress before the status line, such as `●●○○ 2/4`, taken from its latest TodoWrite. A working thread's `●` is in the accent color. A thread with new output since you last opened it shows a `•` in place of its age. Resolved threads fold into one `RESOLVED 3 ›` row; press it to show them, one dim line each.
-- **Thread**: the todo progress under its title, what you and the thread have said, a Resolve or Reopen button, and a box to send it a message. A message you send there goes straight to the thread, so you can steer work that is under way, and it shows as your own words. Messaging a resolved thread from there reopens it.
+- **Thread**: the todo progress under its title, what you and the thread have said, with each run of tool calls between messages folded into one dim line (`· 6 tool calls`, or `· 3 × Edit` when they were all one tool), a Resolve or Reopen button, and a box to send it a message. A message you send there goes straight to the thread, so you can steer work that is under way, and it shows as your own words. Messaging a resolved thread from there reopens it.
 
 Docked, Escape goes back from a thread to the list, and closes the pane from the list. Full screen, Escape closes the pane; use Back to return to the list.
 

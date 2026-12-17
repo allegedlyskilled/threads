@@ -18,13 +18,17 @@ export type Thread = {
 
 export type Steps = { done: number; total: number }
 
+// One line of the open thread's transcript: something said, or a run of tool calls folded into a count
+// (with the tool's name when they were all one tool). Transcripts stored before 0.4.0 hold only the first kind.
+export type Said = { role: 'user' | 'assistant'; text: string } | { role: 'tools'; count: number; tool?: string }
+
 declare module 'claude-code' {
   interface PluginState {
     threads: {
       isOn: boolean
       threads: Thread[]
       picked: string | null
-      transcript: { role: 'user' | 'assistant'; text: string }[]
+      transcript: Said[]
       draft: string
       showResolved: boolean
     }

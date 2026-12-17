@@ -1,6 +1,6 @@
 import type { AgentInfo, SessionMessage } from 'claude-code'
 
-import type { Group, Steps, Thread } from '../types'
+import type { Group, Said, Steps, Thread } from '../types'
 
 export const COORDINATOR = `You coordinate this chat and a set of background threads. You can answer and act here yourself, start a thread with the Agent tool, or message a thread already on a task with SendMessage. Threads suit longer or parallel work that would otherwise tie up the chat. How to handle each message is your call.
 
@@ -28,6 +28,27 @@ export function stepsOf(rows: readonly SessionMessage[]): Steps | undefined {
   if (!Array.isArray(todos)) return undefined
   return { done: todos.filter(x => x?.status === 'completed').length, total: todos.length }
 }
+
+// The messages with text, each run of tool calls between them folded into one count.
+// A user row holding only tool results has neither, so it doesn't split a run.
+export function fold(rows: readonly SessionMessage[]): Said[] {
+  const out: Said[] = []
+  for (const m of rows) {
+    if (m.text) out.push({ role: m.role, text: m.text })
+    for (const u of m.toolUses ?? []) {
+      const run = out.at(-1)
+      if (run?.role !== 'tools') out.push({ role: 'tools', count: 1, tool: u.tool })
+      else {
+        run.count++
+        if (run.tool !== u.tool) delete run.tool
+      }
+    }
+  }
+  return out
+}
+
+export const foldLine = (r: { count: number; tool?: string }) =>
+  r.tool ? `· ${r.count} × ${r.tool}` : `· ${r.count} tool call${r.count === 1 ? '' : 's'}`
 
 // `●●○○ 2/4`, or '' with no todos.
 export const pips = (s: Steps | undefined) => (s?.total ? `${'●'.repeat(s.done)}${'○'.repeat(s.total - s.done)} ${s.done}/${s.total}` : '')

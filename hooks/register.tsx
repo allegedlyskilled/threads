@@ -1,14 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Group, Steps, Thread } from '../types'
-import { age, COORDINATOR, groupOf, isUnread, merge, pips, STRICT, statusLine, stepsOf } from './model'
+import type { Group, Said, Steps, Thread } from '../types'
+import { age, COORDINATOR, fold, foldLine, groupOf, isUnread, merge, pips, STRICT, statusLine, stepsOf } from './model'
 
 const isOn = atom({ plugin: 'threads', key: 'isOn' } as const, true)
 export const threads = atom({ plugin: 'threads', key: 'threads' } as const, [] as Thread[])
 // The thread open in the pane, its user and assistant text, and the steer box's text.
 export const picked = atom({ plugin: 'threads', key: 'picked' } as const, null as string | null)
-const transcript = atom({ plugin: 'threads', key: 'transcript' } as const, [] as { role: 'user' | 'assistant'; text: string }[])
+const transcript = atom({ plugin: 'threads', key: 'transcript' } as const, [] as Said[])
 const draft = atom({ plugin: 'threads', key: 'draft' } as const, '')
 const showResolved = atom({ plugin: 'threads', key: 'showResolved' } as const, false)
 
@@ -78,11 +78,12 @@ export async function refresh($: EngineInterface): Promise<void> {
 
 async function loadTranscript($: EngineInterface, id: string): Promise<void> {
   const rows = await $.session.messages({ agentId: id })
-  const said = Array.isArray(rows) ? rows.filter(m => m.text).map(m => ({ role: m.role, text: m.text })) : []
+  const said = Array.isArray(rows) ? fold(rows) : []
   // The person may have moved to another thread while this read.
   if ((await read($, picked)) !== id) return
   const before = await read($, transcript)
-  if (said.length === before.length && said.at(-1)?.text === before.at(-1)?.text) return
+  // Whole last entries, since a trailing fold grows its count in place.
+  if (said.length === before.length && JSON.stringify(said.at(-1)) === JSON.stringify(before.at(-1))) return
   await update($, transcript, () => said)
   if (said.length > before.length) await $.ui.scroll({ in: PANE, to: 'end' }).catch(() => undefined)
 }
@@ -427,6 +428,12 @@ export const register: Register = (on, options) => {
             </Box>
           )}
           {said.map((m, i) => {
+            if (m.role === 'tools')
+              return (
+                <Box key={`said-${i}`} marginTop={1} paddingLeft={2}>
+                  <Text dimColor wrap="truncate-end">{foldLine(m)}</Text>
+                </Box>
+              )
             // What the person typed here reads as their own words, without the note steer() wraps it in.
             const typed = m.role === 'user' ? typedHere(m.text) : null
             return (

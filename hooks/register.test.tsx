@@ -563,6 +563,39 @@ test('an unchanged transcript is not rewritten, and a closed pane stops reading'
   expect(transcripts()).toBe(written)
 })
 
+const calls = (...tools: string[]) => ({ role: 'assistant', text: '', toolUses: tools.map((tool, i) => ({ tool_use_id: `c${i}`, tool, input: { file_path: '/w/a.ts' } })) })
+
+test('the thread view folds each run of tool calls into one dim line', async ($, on) => {
+  const results = { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'c0', text: 'ok' }] }
+  const more: any[] = [results, calls('Grep', 'Edit'), { role: 'assistant', text: 'Fixed the button.', toolUses: [] }, calls('Edit'), results, calls('Edit', 'Edit')]
+  const { tick, transcripts } = await start($, on, [], [{ ...login, status: 'running' }], { a1: 'Reading the form.' }, [], [], more)
+  await tick()
+  const ui = await $.ui.mount(PANE as any)
+  await ui.press({ key: 'row:a1' })
+  const lines = async () => (await ui.findAll({ type: 'Text' })).map(t => t.text).filter(t => /^· |\.$|Start on it/.test(t))
+  // The stock Read, then a result row that doesn't split the run, then Grep and Edit.
+  expect(await lines()).toEqual(['Start on it', 'Reading the form.', '· 3 tool calls', 'Fixed the button.', '· 3 × Edit'])
+
+  // A call added to the last run changes its count, not the transcript's length, and is still redrawn.
+  const written = transcripts()
+  more.push(calls('Edit'))
+  await tick()
+  expect(transcripts()).toBe(written + 1)
+  expect((await lines()).at(-1)).toBe('· 4 × Edit')
+
+  more.push(calls('Bash'))
+  await tick()
+  expect((await lines()).at(-1)).toBe('· 5 tool calls')
+})
+
+test('a single tool call reads as one call of that tool', async ($, on) => {
+  const { tick } = await start($, on, [], [login], { a1: 'Fixed the login form.' })
+  await tick()
+  const ui = await $.ui.mount(PANE as any)
+  await ui.press({ key: 'row:a1' })
+  expect(await ui.find({ type: 'Text', text: '· 1 × Read' })).toBeDefined()
+})
+
 test('blank steer is not sent', async ($, on) => {
   const sent: any[] = []
   const { tick } = await start($, on, [], [login], {}, sent)

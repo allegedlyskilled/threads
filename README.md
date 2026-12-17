@@ -34,7 +34,7 @@ The band above the prompt looks like gitsight's: a dim rule, then one row.
 ⟳ threads  ·  3 working  ·  5 idle                      • 2 new
 ```
 
-Each part is its own button. `⟳ threads` opens the pane, and `3 working` or `5 idle` opens it on that tab, at its first thread. A count of zero is left out and resolved threads aren't counted. When a working or idle thread has new output you haven't seen, `• 2 new` shows at the right and opens the first of them. Otherwise the right side is empty. While threads is on the band stays up, reading `⟳ threads  ·  no open threads` when nothing is working or idle; with threads off it is hidden. When other plugins draw bands too, theirs keep their order at the top, and the bands from this marketplace sit below them with gitsight first and threads last, nearest the prompt.
+Each part is its own button. `⟳ threads` opens the pane, and `3 working` or `5 idle` opens it at the first thread in that group. A count of zero is left out and resolved threads aren't counted. When a working or idle thread has new output you haven't seen, `• 2 new` shows at the right and opens the first of them. Otherwise the right side is empty. While threads is on the band stays up, reading `⟳ threads  ·  no open threads` when nothing is working or idle; with threads off it is hidden. When other plugins draw bands too, theirs keep their order at the top, and the bands from this marketplace sit below them with gitsight first and threads last, nearest the prompt.
 
 ## The pane
 
@@ -42,22 +42,33 @@ Each part is its own button. `⟳ threads` opens the pane, and `3 working` or `5
 
 ```
 ──────────────────────────────────────────
- ● Working 2   ○ Idle 1   ✓ Resolved 4   ⚙ Settings
+ ≡ Threads 3   ⚙ Settings
 ──────────────────────────────────────────
+
+WORKING 2 ──────────────────────────────
 
 ▌● Fix the login form                   •
 ▌  ●●○○ 2/4 Reading the form.
 
  ● Add a dark theme                    3m
    Writing the theme tokens.
+
+IDLE 1 ─────────────────────────────────
+
+ ○ Tidy the CSS                        9m
+   Tidied the stylesheet.
+
+RESOLVED 4 ───────────────────────────── ›
 ──────────────────────────────────────────
 ←→ tabs · ↑↓ move · enter open · esc close
 ```
 
 ### Tabs
 
-- **Working**, **Idle** and **Resolved** each list their threads, newest first, with the count on the tab. The open tab is drawn inverse. As the pane narrows the tabs drop their icons, then every word but the open tab's. A tab with no threads says so. `←→` moves between tabs. `/threads` opens on Working, or on Idle when nothing is working, or else on the tab you had open last.
-- Each thread is two lines: its mark, title and age, then its latest status line. A thread that keeps a todo list shows its progress before the status line, such as `●●○○ 2/4`, taken from its latest TodoWrite. A working thread's `●` is in the selection color, the same color gitsight uses for what is on. A working or idle thread with new output since you last opened it shows a `•` in place of its age. Resolved threads are drawn dim and keep their age, since their report already reached the main chat.
+There are two tabs, **Threads** and **Settings**. The open tab is drawn inverse, and `←→` moves between them. As the pane narrows the tabs drop their icons, then Settings drops its word. `/threads` always opens on Threads.
+
+- **Threads** lists every thread, newest first, under a dim title for each group (Working, Idle, Resolved) with its count and a rule to the edge. The count on the tab is the working and idle threads together, as on the band. Each working or idle thread is two lines: its mark, title and age, then its latest status line. A thread that keeps a todo list shows its progress before the status line, such as `●●○○ 2/4`, taken from its latest TodoWrite. A working thread's `●` is in the selection color, the same color gitsight uses for what is on. A working or idle thread with new output since you last opened it shows a `•` in place of its age.
+- Resolved threads are folded by default. Press the `›` at the end of their rule to show them, one dim line each with its age, and `⌄` to fold them again.
 - **Settings** has one row per setting, each with a dim line under it saying what it does. A setting that is on reads `● …` in bold; one that is off reads `○ …`. Press Enter on a row to flip it.
 
 | Setting | What it does |
@@ -72,9 +83,9 @@ The last four are kept between sessions. A row you haven't changed follows `/con
 
 ### A thread
 
-Pressing a thread opens it in place of the tabs. `[‹ Back]` at the top left returns to the tab you came from, and `[✓ Resolve]` or `[↺ Reopen]` at the right resolves or reopens it by hand. Under them are its title and todo progress, then what you and the thread have said, with each run of tool calls between messages folded into one dim line (`· 6 tool calls`, or `· 3 × Edit` when they were all one tool). At the bottom is a box with a round border, lit in the selection color while it has the focus, for sending the thread a message. A message you send there goes straight to the thread, so you can steer work that is under way, and it shows as your own words. Messaging a resolved thread from there reopens it.
+Pressing a thread opens it in place of the tabs. `[‹ Back]` at the top left returns to the list, at the row you came from, and `[✓ Resolve]` or `[↺ Reopen]` at the right resolves or reopens it by hand. Under them are its title and todo progress, then what you and the thread have said, with each run of tool calls between messages folded into one dim line (`· 6 tool calls`, or `· 3 × Edit` when they were all one tool). At the bottom is a box with a round border, lit in the selection color while it has the focus, for sending the thread a message. A message you send there goes straight to the thread, so you can steer work that is under way, and it shows as your own words. Messaging a resolved thread from there reopens it.
 
-Docked, Escape goes back from a thread to its tab, and closes the pane from a tab. Full screen, Escape closes the pane; use Back to return to the tab.
+Docked, Escape goes back from a thread to the list, and closes the pane from either tab. Full screen, Escape closes the pane; use Back to return to the list.
 
 ## Reports in the main chat
 

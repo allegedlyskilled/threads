@@ -10,7 +10,8 @@ export const threads = atom({ plugin: 'threads', key: 'threads' } as const, [] a
 export const picked = atom({ plugin: 'threads', key: 'picked' } as const, null as string | null)
 const transcript = atom({ plugin: 'threads', key: 'transcript' } as const, [] as Said[])
 const draft = atom({ plugin: 'threads', key: 'draft' } as const, '')
-const tab = atom({ plugin: 'threads', key: 'tab' } as const, 'working' as Tab)
+const tab = atom({ plugin: 'threads', key: 'tab' } as const, 'threads' as Tab)
+const showResolved = atom({ plugin: 'threads', key: 'showResolved' } as const, false)
 // The settings the person changed in the Settings tab, mirrored from $.store; the rest follow /config.
 const changed = atom({ plugin: 'threads', key: 'settings' } as const, {} as Partial<Prefs>)
 // Whether the steer box holds the pane's focus ring, so its border can show it.
@@ -38,16 +39,9 @@ const typedHere = (text: string) => {
 }
 const GROUPS: Group[] = ['working', 'idle', 'resolved']
 const TABS: { id: Tab; icon: string; word: string }[] = [
-  { id: 'working', icon: '●', word: 'Working' },
-  { id: 'idle', icon: '○', word: 'Idle' },
-  { id: 'resolved', icon: '✓', word: 'Resolved' },
+  { id: 'threads', icon: '≡', word: 'Threads' },
   { id: 'settings', icon: '⚙', word: 'Settings' },
 ]
-const EMPTY: Record<Group, string> = {
-  working: 'Nothing working. Work you ask for starts a thread',
-  idle: 'Nothing idle',
-  resolved: 'Nothing resolved yet',
-}
 // Each group's status mark and its color. A working thread is the one that is on, marked as
 // gitsight marks what is on; warning (amber) is kept for something that needs the person.
 const MARKS = { working: ['●', 'permission'], idle: ['○', 'inactive'], resolved: ['✓', 'success'] } as const
@@ -116,20 +110,17 @@ function ordered(list: Thread[]): Thread[] {
   return GROUPS.flatMap(g => list.filter(t => groupOf(t) === g).sort((a, b) => b.at - a.at))
 }
 
-// The open tab; a name an older version stored falls back to Working.
+// The open tab; a name an older version stored (0.5.0 had a tab per group) falls back to Threads.
 async function tabOf($: EngineInterface): Promise<Tab> {
   const kept = await read($, tab)
-  return TABS.some(t => t.id === kept) ? kept : 'working'
+  return TABS.some(t => t.id === kept) ? kept : 'threads'
 }
 
-// Opens the pane on a tab: the one asked for, else Working or Idle while either has threads, else the last one open.
-export async function openThreads($: EngineInterface, isFull = false, to?: Tab): Promise<boolean> {
+// Opens the pane on the Threads tab, at the first row of the group given, else at the first row.
+export async function openThreads($: EngineInterface, isFull = false, group?: Group): Promise<boolean> {
   await update($, picked, () => null)
+  await update($, tab, () => 'threads')
   seat = 'none'
-  const list = await read($, threads)
-  const has = (g: Group) => list.some(t => groupOf(t) === g)
-  const at = to ?? (has('working') ? 'working' : has('idle') ? 'idle' : await tabOf($))
-  await update($, tab, () => at)
   const { isPlaced } = await $.ui.open({
     id: PANE,
     title: 'Threads',
@@ -138,15 +129,21 @@ export async function openThreads($: EngineInterface, isFull = false, to?: Tab):
     rows: 30,
     ...(isFull ? { placement: 'full' as const } : {}),
   })
-  await focusTab($, at)
+  const shown = ordered(await read($, threads))
+  await focusRow($, (group && shown.find(t => groupOf(t) === group)) ?? shown[0])
   return isPlaced
 }
 
-// The tab's first row, or its own button when it has none.
-async function focusTab($: EngineInterface, at: Tab): Promise<void> {
-  const t = ordered(await read($, threads)).find(k => groupOf(k) === at)
-  const key = at === 'settings' ? 'set:on' : t ? `row:${t.id}` : `tab-${at}`
+// A resolved thread's row is only there while the Resolved group is open; otherwise its toggle takes
+// the focus. With no thread at all, the tab's own button does.
+async function focusRow($: EngineInterface, t: Thread | undefined): Promise<void> {
+  const key = !t ? 'tab-threads' : groupOf(t) === 'resolved' && !(await read($, showResolved)) ? 'resolved' : `row:${t.id}`
   await $.ui.focus({ requestId: PANE, key }).catch(() => undefined)
+}
+
+async function focusTab($: EngineInterface, at: Tab): Promise<void> {
+  if (at === 'settings') await $.ui.focus({ requestId: PANE, key: 'set:on' }).catch(() => undefined)
+  else await focusRow($, ordered(await read($, threads))[0])
 }
 
 // The tab beside this one, wrapping round at either end.
@@ -157,7 +154,7 @@ async function showTab($: EngineInterface, at: Tab): Promise<void> {
   await focusTab($, at)
 }
 
-// Opens a thread in the pane, or with null goes back to its tab. Both the thread left and the one opened count as seen.
+// Opens a thread in the pane, or with null goes back to the list. Both the thread left and the one opened count as seen.
 async function pick($: EngineInterface, id: string | null): Promise<void> {
   const from = await read($, picked)
   const now = await $.clock.now()
@@ -168,11 +165,7 @@ async function pick($: EngineInterface, id: string | null): Promise<void> {
   // Set here too: the ui.focus hook may not hear this plugin's own focus calls.
   await update($, isSteering, () => id !== null)
   if (id === null) {
-    // The thread left may have moved group meanwhile (resolved, say); then the tab's first row takes the focus.
-    const at = await tabOf($)
-    const t = (await read($, threads)).find(k => k.id === from)
-    if (t && groupOf(t) === at) await $.ui.focus({ requestId: PANE, key: `row:${t.id}` }).catch(() => undefined)
-    else await focusTab($, at)
+    await focusRow($, (await read($, threads)).find(t => t.id === from))
     return
   }
   await $.ui.focus({ requestId: PANE, key: 'steer' }).catch(() => undefined)
@@ -314,7 +307,7 @@ export const register: Register = (on, options) => {
     return { text: 'Usage: /threads [on|off]' }
   })
 
-  // Escape steps back from a thread to its tab, and from a tab closes the pane. ←→ change tabs;
+  // Escape steps back from a thread to the list, and from either tab closes the pane. ←→ change tabs;
   // in a thread they are left to the steer box.
   on('ui.key', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     // Every key typed into the steer box passes here, so anything else goes on before a read.
@@ -389,7 +382,7 @@ export const register: Register = (on, options) => {
                 onPress={async () => {
                   // Looked up on press: by then the person may have read it in the pane.
                   const t = ordered(await read($, threads)).find(isNew)
-                  await openThreads($, isNarrow, t && groupOf(t))
+                  await openThreads($, isNarrow)
                   if (t) await pick($, t.id)
                 }}
               />
@@ -417,8 +410,7 @@ export const register: Register = (on, options) => {
           plain
           label={head}
           onPress={async () => {
-            const cur = (await read($, threads)).find(k => k.id === t.id) ?? t
-            await openThreads($, (e.viewport?.columns ?? DOCK_COLUMNS) < DOCK_COLUMNS, groupOf(cur))
+            await openThreads($, (e.viewport?.columns ?? DOCK_COLUMNS) < DOCK_COLUMNS)
             await pick($, t.id)
           }}
         >
@@ -490,7 +482,8 @@ export const register: Register = (on, options) => {
               plain
               onPress={async () => {
                 const kept = await read($, draft)
-                await openThreads($, true, current)
+                await openThreads($, true)
+                if (current === 'settings') await showTab($, 'settings')
                 if (!t) return
                 await pick($, t.id)
                 await update($, draft, () => kept)
@@ -507,8 +500,8 @@ export const register: Register = (on, options) => {
 
     if (!t) {
       // The tab row fits the pane's width: icons and words while they fit, then words only, then
-      // only the open tab keeps its word. Group tabs carry their count.
-      const count = (k: Tab) => (k === 'settings' ? '' : ` ${list.filter(x => groupOf(x) === k).length}`)
+      // only the open tab keeps its word. Threads carries the count of open ones, as the band does.
+      const count = (k: Tab) => (k === 'settings' ? '' : ` ${list.filter(x => groupOf(x) !== 'resolved').length}`)
       const tabText = (k: (typeof TABS)[number], fit: 'full' | 'words' | 'icons') =>
         (fit === 'full' ? `${k.icon} ${k.word}` : fit === 'words' || k.id === current ? k.word : k.icon) + count(k.id)
       const fit = (['full', 'words', 'icons'] as const).find(f => TABS.reduce((n, k) => n + tabText(k, f).length + 3, 0) <= width - 2) ?? 'icons'
@@ -546,33 +539,74 @@ export const register: Register = (on, options) => {
         )
       }
 
-      const rows = ordered(list).filter(k => groupOf(k) === current)
+      const shown = ordered(list)
+      const isResolvedOpen = await read($, showResolved)
+      const inner = Math.max(20, width - 4)
+      // As gitsight's sections: a dim capitalised title and count ruled to the edge; a toggle, if
+      // any, ends the rule at the right.
+      const section = (title: string, toggle?: { key: string; label: string; press: () => unknown }) => (
+        <Box width={inner} gap={1}>
+          <Text dimColor wrap="truncate-end">{`${title} ${'─'.repeat(Math.max(0, inner - title.length - 1 - (toggle ? 1 + toggle.label.length : 0)))}`}</Text>
+          {toggle && <Button key={toggle.key} plain dimColor label={toggle.label} onPress={toggle.press} />}
+        </Box>
+      )
       return frame(
         tabs,
-        rows.length === 0 ? (
+        shown.length === 0 ? (
           <Box marginTop={1}>
-            <Text dimColor>{EMPTY[current]}</Text>
+            <Text dimColor>No threads yet. Work you ask for starts one.</Text>
           </Box>
         ) : (
           <Box flexDirection="column" gap={1} marginTop={1}>
-            {rows.map(k => (
-              // A Button holding a Box is a card: the terminal marks its focus with a bar at the left, not inverse.
-              <Button key={`row:${k.id}`} plain label={k.title} onPress={() => pick($, k.id)}>
-                <Box flexDirection="column">
-                  {heading(k)}
-                  {(k.line || pips(k.steps)) && (
-                    <Box paddingLeft={2} gap={1}>
-                      {pips(k.steps) && (
-                        <Box flexShrink={0}>
-                          <Text>{pips(k.steps)}</Text>
-                        </Box>
-                      )}
-                      {k.line && <Text dimColor wrap="truncate-end">{k.line}</Text>}
-                    </Box>
-                  )}
-                </Box>
-              </Button>
-            ))}
+            {GROUPS.flatMap(g => {
+              const rows = shown.filter(k => groupOf(k) === g)
+              if (rows.length === 0) return []
+              const title = `${g.toUpperCase()} ${rows.length}`
+              // Resolved is done work: folded by default, and when open one dim line a thread, with no status line.
+              if (g === 'resolved')
+                return [
+                  <Box key="group:resolved" flexDirection="column" gap={1}>
+                    {section(title, { key: 'resolved', label: isResolvedOpen ? '⌄' : '›', press: () => update($, showResolved, v => !v) })}
+                    {isResolvedOpen &&
+                      rows.map(k => (
+                        <Button key={`row:${k.id}`} plain label={k.title} onPress={() => pick($, k.id)}>
+                          <Box gap={1}>
+                            <Text color="success" dimColor>✓</Text>
+                            <Box flexGrow={1} flexShrink={1}>
+                              <Text dimColor wrap="truncate-end">{k.title}</Text>
+                            </Box>
+                            <Box flexShrink={0}>
+                              <Text dimColor>{age(now - k.at)}</Text>
+                            </Box>
+                          </Box>
+                        </Button>
+                      ))}
+                  </Box>,
+                ]
+              return [
+                <Box key={`group:${g}`} flexDirection="column" gap={1}>
+                  {section(title)}
+                  {rows.map(k => (
+                    // A Button holding a Box is a card: the terminal marks its focus with a bar at the left, not inverse.
+                    <Button key={`row:${k.id}`} plain label={k.title} onPress={() => pick($, k.id)}>
+                      <Box flexDirection="column">
+                        {heading(k)}
+                        {(k.line || pips(k.steps)) && (
+                          <Box paddingLeft={2} gap={1}>
+                            {pips(k.steps) && (
+                              <Box flexShrink={0}>
+                                <Text>{pips(k.steps)}</Text>
+                              </Box>
+                            )}
+                            {k.line && <Text dimColor wrap="truncate-end">{k.line}</Text>}
+                          </Box>
+                        )}
+                      </Box>
+                    </Button>
+                  ))}
+                </Box>,
+              ]
+            })}
           </Box>
         ),
         '←→ tabs · ↑↓ move · enter open · esc close',

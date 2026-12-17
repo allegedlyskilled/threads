@@ -22,8 +22,8 @@ export type Steps = { done: number; total: number }
 // (with the tool's name when they were all one tool). Transcripts stored before 0.4.0 hold only the first kind.
 export type Said = { role: 'user' | 'assistant'; text: string } | { role: 'tools'; count: number; tool?: string }
 
-// The pane's tabs: one per group, then Settings.
-export type Tab = Group | 'settings'
+// The pane's tabs: every thread, and Settings.
+export type Tab = 'threads' | 'settings'
 
 // What the Settings tab sets. Kept across sessions in $.store, only where it differs from /config.
 export type Prefs = { isBackground: boolean; isAutoResolve: boolean; isStrict: boolean; isWorktree: boolean }
@@ -36,8 +36,9 @@ declare module 'claude-code' {
       picked: string | null
       transcript: Said[]
       draft: string
-      // A tab name stored by an older version reads as Working.
+      // A tab name stored by an older version (0.5.0 had one per group) reads as Threads.
       tab: Tab
+      showResolved: boolean
       settings: Partial<Prefs>
       isSteering: boolean
     }

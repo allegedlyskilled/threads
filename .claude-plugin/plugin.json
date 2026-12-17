@@ -1,6 +1,6 @@
 {
   "name": "threads",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "An orchestrator for Claude Code: the main chat hands longer work to background threads, and a /threads pane shows what is working, idle and resolved",
   "author": { "name": "allegedlyskilled" },
   "types": "./types/index.d.ts",

@@ -8,7 +8,8 @@ import { orderBands } from './register'
 // `live` is what agent.list answers; `said` maps an agent id to its last assistant text.
 // `tick()` runs one 2 s poll; `saved()` is the threads atom as last written; `sent` collects session.send calls.
 // `transcripts()` counts transcript writes; `spawned` collects agent.spawn calls as they reach the engine.
-async function start($: any, on: any, reached: any[] = [], live: any[] = [], said: Record<string, string> = {}, sent: any[] = [], spawned: any[] = []) {
+// `more` is read after each thread's stock rows.
+async function start($: any, on: any, reached: any[] = [], live: any[] = [], said: Record<string, string> = {}, sent: any[] = [], spawned: any[] = [], more: any[] = []) {
   const clock = mock.clock(on)
   let threads: Thread[] = []
   let transcripts = 0
@@ -24,6 +25,7 @@ async function start($: any, on: any, reached: any[] = [], live: any[] = [], sai
       { role: 'user', text: 'Start on it', toolUses: [] },
       { role: 'assistant', text: said[e.agentId] ?? '', toolUses: [] },
       { role: 'assistant', text: '', toolUses: [{ name: 'Read' }] },
+      ...more,
     ],
   }))
   on('session.send', (_: unknown, e: unknown) => {
@@ -232,7 +234,7 @@ test('a main-loop background agent becomes a thread', async ($, on) => {
   await tick()
 
   expect(saved()).toEqual([
-    { id: 'a1', title: 'Fix the login form', status: 'completed', isResolved: false, line: 'Fixed the login form.', at: 2000 },
+    { id: 'a1', title: 'Fix the login form', status: 'completed', isResolved: false, line: 'Fixed the login form.', at: 2000, outAt: 2000 },
   ])
 })
 
@@ -343,7 +345,7 @@ test('pane groups threads', async ($, on) => {
   const ui = await $.ui.mount(PANE as any)
 
   expect(await ui.find({ type: 'Text', text: /^WORKING 1$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^RESOLVED 1$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^RESOLVED 1 ›$/ })).toBeDefined()
   expect(await ui.find({ text: /^IDLE/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /↑↓ move · enter open · esc close/ })).toBeDefined()
 })
@@ -356,7 +358,8 @@ test('a row is two lines: mark, title and age, then the status line on its own',
   expect(row?.props.label).toBe('Fix the login form')
 
   const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
-  expect(texts).toEqual(expect.arrayContaining(['●', 'Fix the login form', 'now', 'Reading the form.']))
+  // New output, not yet opened: the dot stands where the age goes.
+  expect(texts).toEqual(expect.arrayContaining(['●', 'Fix the login form', '•', 'Reading the form.']))
   // The title and the status line are separate Texts, so neither runs into the other.
   expect(texts.some(t => t.includes('Fix the login form') && t.includes('Reading'))).toBe(false)
 })
@@ -400,7 +403,95 @@ test('the thread view resolves and reopens', async ($, on) => {
   expect((await ui.find({ key: 'resolve' }))?.text).toBe('Reopen')
 
   await ui.press({ key: 'back' })
-  expect(await ui.find({ type: 'Text', text: /^RESOLVED 1$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^RESOLVED 1 ›$/ })).toBeDefined()
+})
+
+test('working is drawn in the accent color; amber is kept for what needs the person', async ($, on) => {
+  const { tick } = await start($, on, [], [{ ...login, status: 'running' }])
+  await tick()
+  const ui = await $.ui.mount(PANE as any)
+  const mark = await ui.find({ type: 'Text', text: '●' })
+  expect(mark?.props.color).toBe('suggestion')
+})
+
+test('new output shows a dot in place of the age until the thread is opened', async ($, on) => {
+  const said = { a1: 'Reading the form.' }
+  const { tick, saved } = await start($, on, [], [{ ...login, status: 'running' }], said)
+  await tick()
+  const ui = await $.ui.mount(PANE as any)
+  expect(await ui.find({ type: 'Text', text: '•' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'now' })).toBeUndefined()
+
+  await ui.press({ key: 'row:a1' })
+  // Output that arrives while the thread is open is seen as it comes.
+  said.a1 = 'Fixing the submit button.'
+  await tick()
+  await ui.press({ key: 'back' })
+  expect(saved()[0]!.seenAt).toBeGreaterThanOrEqual(saved()[0]!.outAt!)
+  expect(await ui.find({ type: 'Text', text: '•' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'now' })).toBeDefined()
+
+  said.a1 = 'Done.'
+  await tick()
+  expect(await ui.find({ type: 'Text', text: '•' })).toBeDefined()
+})
+
+test('resolved threads fold into one row that opens to a dim line each', async ($, on) => {
+  const { tick } = await start($, on, [], [login, { ...login, id: 'a2', description: 'Add a dark theme' }, { ...login, id: 'a3', description: 'Tidy the CSS', status: 'running' }], { a2: 'Added it.' })
+  await tick()
+  await $.agent.report(report() as any)
+  await $.agent.report(report({ agentId: 'a2' }) as any)
+  const ui = await $.ui.mount(PANE as any)
+  expect(await ui.find({ key: 'row:a1' })).toBeUndefined()
+
+  await ui.press({ key: 'resolved' })
+  expect(await ui.find({ type: 'Text', text: /^RESOLVED 2 ⌄$/ })).toBeDefined()
+  expect((await ui.find({ key: 'row:a2' }))?.props.label).toBe('Add a dark theme')
+  // One line: no status line under a resolved thread.
+  expect(await ui.find({ type: 'Text', text: 'Added it.' })).toBeUndefined()
+
+  await ui.press({ key: 'row:a2' })
+  expect(await ui.find({ key: 'steer' })).toBeDefined()
+  await ui.press({ key: 'back' })
+  await ui.press({ key: 'resolved' })
+  expect(await ui.find({ key: 'row:a2' })).toBeUndefined()
+})
+
+test('a thread stored before 0.3.0, with no seen or output time, reads as seen', async ($, on) => {
+  const old = { id: 'a1', title: 'Fix the login form', status: 'idle', isResolved: false, line: 'Fixed it.', at: 0 }
+  on('state.get', (_: unknown, e: { key: string }, next: any) => (e.key === 'threads' ? { value: { value: [old], version: 1 } } : next(e)))
+  await start($, on)
+  const ui = await $.ui.mount(PANE as any)
+  expect(await ui.find({ type: 'Text', text: 'Fix the login form' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '•' })).toBeUndefined()
+})
+
+test('what the person typed in the pane shows as their own words, without the note', async ($, on) => {
+  const typedRow = { role: 'user', text: 'From the person, typed into the threads pane:\n\nUse the blue one', toolUses: [] }
+  const { tick } = await start($, on, [], [login], {}, [], [], [typedRow])
+  await tick()
+  const ui = await $.ui.mount(PANE as any)
+  await ui.press({ key: 'row:a1' })
+  const mine = await ui.find({ type: 'Text', text: 'Use the blue one' })
+  expect(mine).toBeDefined()
+  expect(mine?.props.dimColor).toBe(false)
+  expect(await ui.find({ type: 'Text', text: /From the person/ })).toBeUndefined()
+})
+
+test('a resolved thread says how to reopen it, and a message from the pane reopens it', async ($, on) => {
+  const sent: any[] = []
+  const { tick, saved } = await start($, on, [], [login], {}, sent)
+  await tick()
+  await $.agent.report(report() as any)
+  const ui = await $.ui.mount(PANE as any)
+  await ui.press({ key: 'resolved' })
+  await ui.press({ key: 'row:a1' })
+  expect((await ui.find({ key: 'steer' }))?.props.placeholder).toBe('Resolved · message it to reopen')
+
+  await ui.input({ key: 'steer', text: 'Also the signup form' })
+  expect(sent).toHaveLength(1)
+  expect(saved()[0]!.isResolved).toBe(false)
+  expect((await ui.find({ key: 'steer' }))?.props.placeholder).toBe('Message this thread')
 })
 
 test('/threads opens the pane with no output', async ($, on) => {

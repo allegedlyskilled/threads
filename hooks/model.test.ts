@@ -1,6 +1,14 @@
 import { expect, test } from 'claude-code/testing'
 
-import { age, groupOf, merge, statusLine } from './model'
+import { age, groupOf, isUnread, merge, statusLine } from './model'
+
+test('isUnread: output after the last look; a thread stored before 0.3.0 reads as seen', () => {
+  const t = { id: 'a', title: 'T', status: 'idle', isResolved: false, line: '', at: 0 } as const
+  expect(isUnread(t)).toBe(false)
+  expect(isUnread({ ...t, outAt: 5 })).toBe(true)
+  expect(isUnread({ ...t, outAt: 5, seenAt: 5 })).toBe(false)
+  expect(isUnread({ ...t, outAt: 9, seenAt: 5 })).toBe(true)
+})
 
 test('age', () => {
   expect(age(59_000)).toBe('now')

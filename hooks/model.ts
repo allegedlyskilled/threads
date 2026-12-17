@@ -15,6 +15,8 @@ export function groupOf(t: Thread): Group {
   return t.isResolved ? 'resolved' : 'idle'
 }
 
+export const isUnread = (t: Thread) => t.outAt !== undefined && t.outAt > (t.seenAt ?? 0)
+
 export function statusLine(text: string, max = 80): string {
   const line = text.split('\n').map(l => l.trim()).find(l => l) ?? ''
   return line.length > max ? line.slice(0, max - 1) + '…' : line

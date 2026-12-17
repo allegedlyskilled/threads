@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Group, Thread } from '../types'
-import { age, COORDINATOR, groupOf, merge, STRICT, statusLine } from './model'
+import { age, COORDINATOR, groupOf, isUnread, merge, STRICT, statusLine } from './model'
 
 const isOn = atom({ plugin: 'threads', key: 'isOn' } as const, true)
 export const threads = atom({ plugin: 'threads', key: 'threads' } as const, [] as Thread[])
@@ -10,6 +10,7 @@ export const threads = atom({ plugin: 'threads', key: 'threads' } as const, [] a
 export const picked = atom({ plugin: 'threads', key: 'picked' } as const, null as string | null)
 const transcript = atom({ plugin: 'threads', key: 'transcript' } as const, [] as { role: 'user' | 'assistant'; text: string }[])
 const draft = atom({ plugin: 'threads', key: 'draft' } as const, '')
+const showResolved = atom({ plugin: 'threads', key: 'showResolved' } as const, false)
 
 // shortcut: this list is copied in gitsight and threads; keep both in step, and add any new allegedlyskilled band mod to it.
 const BANDS = ['gitsight', 'threads']
@@ -23,14 +24,21 @@ export function orderBands<R extends { plugin: string }>(rows: readonly R[]): R[
 const PANE = 'threads'
 // Below this many terminal columns the pane can't dock beside the transcript, so it opens full screen.
 const DOCK_COLUMNS = 110
-const STEER = 'From the person, typed into the threads pane:\n\n'
+const STEER_HEAD = 'From the person, typed into the threads pane:'
+const STEER = `${STEER_HEAD}\n\n`
+// What the person typed into the pane, or null for any other message. Matched anywhere, since
+// the thread reads a sent message inside the engine's envelope.
+const typedHere = (text: string) => {
+  const i = text.indexOf(STEER_HEAD)
+  return i < 0 ? null : text.slice(i + STEER_HEAD.length).trim()
+}
 const GROUPS: [Group, string][] = [
   ['working', 'Working'],
   ['idle', 'Idle'],
   ['resolved', 'Resolved'],
 ]
-// Each group's status mark and its color.
-const MARKS = { working: ['●', 'warning'], idle: ['○', 'inactive'], resolved: ['✓', 'success'] } as const
+// Each group's status mark and its color. Warning (amber) is kept for something that needs the person.
+const MARKS = { working: ['●', 'suggestion'], idle: ['○', 'inactive'], resolved: ['✓', 'success'] } as const
 // Where the surface last seated the pane, or 'closed' once it closed.
 let seat = 'none'
 
@@ -45,9 +53,17 @@ export async function refresh($: EngineInterface): Promise<void> {
     const last = Array.isArray(rows) ? rows.findLast(m => m.role === 'assistant' && m.text) : undefined
     if (last) lines[t.id] = statusLine(last.text)
   }
-  // Merges again onto what stands now, so a resolve that landed meanwhile is kept.
-  await update($, threads, cur => merge(cur, live, now).map(t => (t.id in lines ? { ...t, line: lines[t.id]! } : t)))
   const id = await read($, picked)
+  const isOpen = id !== null && seat !== 'closed'
+  // Merges again onto what stands now, so a resolve that landed meanwhile is kept. A new line is
+  // new output; the thread open in the pane has it in view, so it is seen as it comes.
+  await update($, threads, cur =>
+    merge(cur, live, now).map(t => {
+      const line = lines[t.id]
+      const out = line !== undefined && line !== t.line ? { ...t, line, outAt: now } : t
+      return isOpen && t.id === id ? { ...out, seenAt: now } : out
+    }),
+  )
   if (id === null) return
   // The ui.close hook can't write state when a render closed the pane, so the poll clears it.
   if (seat === 'closed') await update($, picked, () => null)
@@ -81,19 +97,27 @@ export async function openThreads($: EngineInterface, isFull = false): Promise<b
     rows: 30,
     ...(isFull ? { placement: 'full' as const } : {}),
   })
-  const first = ordered(await read($, threads))[0]
-  if (first) await $.ui.focus({ requestId: PANE, key: `row:${first.id}` }).catch(() => undefined)
+  await focusRow($, ordered(await read($, threads))[0])
   return isPlaced
 }
 
-// Opens a thread in the pane, or with null goes back to the list.
+// A resolved thread's row is only there while the Resolved group is open; otherwise its toggle takes the focus.
+async function focusRow($: EngineInterface, t: Thread | undefined): Promise<void> {
+  if (!t) return
+  const key = groupOf(t) === 'resolved' && !(await read($, showResolved)) ? 'resolved' : `row:${t.id}`
+  await $.ui.focus({ requestId: PANE, key }).catch(() => undefined)
+}
+
+// Opens a thread in the pane, or with null goes back to the list. Both the thread left and the one opened count as seen.
 async function pick($: EngineInterface, id: string | null): Promise<void> {
   const from = await read($, picked)
+  const now = await $.clock.now()
+  await update($, threads, cur => cur.map(t => (t.id === from || t.id === id ? { ...t, seenAt: now } : t)))
   await update($, picked, () => id)
   await update($, transcript, () => [])
   await update($, draft, () => '')
   if (id === null) {
-    if (from) await $.ui.focus({ requestId: PANE, key: `row:${from}` }).catch(() => undefined)
+    await focusRow($, (await read($, threads)).find(t => t.id === from))
     return
   }
   await $.ui.focus({ requestId: PANE, key: 'steer' }).catch(() => undefined)
@@ -106,6 +130,8 @@ async function steer($: EngineInterface, text: string): Promise<void> {
   const r = await $.session.send({ to: { agentId: id }, text: STEER + text })
   // Kept in the box when it didn't go, so nothing typed is lost.
   if (!r.isDelivered) return void $.ui.toast(`Not sent: ${r.reason}`)
+  // The session.send hook below may not hear this plugin's own send, so a resolved thread reopens here too.
+  await resolve($, id, false)
   await update($, draft, () => '')
   await refresh($)
 }
@@ -280,7 +306,8 @@ export const register: Register = (on, options) => {
             <Text bold dimColor={isDone} wrap="truncate-end">{k.title}</Text>
           </Box>
           <Box flexShrink={0}>
-            <Text dimColor>{age(now - k.at)}</Text>
+            {/* New output since the person last looked takes the age's place. */}
+            {isUnread(k) ? <Text color="suggestion">•</Text> : <Text dimColor>{age(now - k.at)}</Text>}
           </Box>
         </Box>
       )
@@ -288,11 +315,35 @@ export const register: Register = (on, options) => {
 
     if (!t) {
       const shown = ordered(list)
+      const isResolvedOpen = await read($, showResolved)
       return (
         <Box flexDirection="column" gap={1}>
           {GROUPS.flatMap(([g, name]) => {
             const rows = shown.filter(k => groupOf(k) === g)
             if (rows.length === 0) return []
+            // Resolved is done work: one toggle row, and when open one dim line a thread with no status line.
+            if (g === 'resolved')
+              return [
+                <Box key={g} flexDirection="column">
+                  <Button key="resolved" plain label={`Resolved ${rows.length}`} onPress={() => update($, showResolved, v => !v)}>
+                    <Text dimColor bold>{`${name.toUpperCase()} ${rows.length} ${isResolvedOpen ? '⌄' : '›'}`}</Text>
+                  </Button>
+                  {isResolvedOpen &&
+                    rows.map(k => (
+                      <Button key={`row:${k.id}`} plain label={k.title} onPress={() => pick($, k.id)}>
+                        <Box gap={1}>
+                          <Text color="success" dimColor>✓</Text>
+                          <Box flexGrow={1} flexShrink={1}>
+                            <Text dimColor wrap="truncate-end">{k.title}</Text>
+                          </Box>
+                          <Box flexShrink={0}>
+                            <Text dimColor>{age(now - k.at)}</Text>
+                          </Box>
+                        </Box>
+                      </Button>
+                    ))}
+                </Box>,
+              ]
             return [
               <Box key={g} flexDirection="column" gap={1}>
                 <Text dimColor bold>{`${name.toUpperCase()} ${rows.length}`}</Text>
@@ -331,20 +382,24 @@ export const register: Register = (on, options) => {
               <Text dimColor>Nothing said yet.</Text>
             </Box>
           )}
-          {said.map((m, i) => (
-            <Box key={`said-${i}`} marginTop={1}>
-              <Box width={2} flexShrink={0}>
-                {m.role === 'user' && <Text dimColor>›</Text>}
+          {said.map((m, i) => {
+            // What the person typed here reads as their own words, without the note steer() wraps it in.
+            const typed = m.role === 'user' ? typedHere(m.text) : null
+            return (
+              <Box key={`said-${i}`} marginTop={1}>
+                <Box width={2} flexShrink={0}>
+                  {m.role === 'user' && <Text dimColor={typed === null}>›</Text>}
+                </Box>
+                <Box flexGrow={1} flexShrink={1}>
+                  <Text wrap="wrap" dimColor={m.role === 'user' && typed === null}>{typed ?? m.text}</Text>
+                </Box>
               </Box>
-              <Box flexGrow={1} flexShrink={1}>
-                <Text wrap="wrap" dimColor={m.role === 'user'}>{m.text}</Text>
-              </Box>
-            </Box>
-          ))}
+            )
+          })}
         </Box>
         <Input
           key="steer"
-          placeholder="Message this thread"
+          placeholder={t.isResolved ? 'Resolved · message it to reopen' : 'Message this thread'}
           value={await read($, draft)}
           submitLabel="send"
           onInput={text => void update($, draft, () => text)}

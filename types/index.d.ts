@@ -8,6 +8,10 @@ export type Thread = {
   isResolved: boolean
   line: string
   at: number
+  // When the poll last saw the status line change, and when the person last had the thread open.
+  // Threads stored before 0.3.0 have neither, and read as seen.
+  outAt?: number
+  seenAt?: number
 }
 
 declare module 'claude-code' {
@@ -18,6 +22,7 @@ declare module 'claude-code' {
       picked: string | null
       transcript: { role: 'user' | 'assistant'; text: string }[]
       draft: string
+      showResolved: boolean
     }
   }
 }

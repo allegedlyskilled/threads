@@ -26,7 +26,7 @@ export type Said = { role: 'user' | 'assistant'; text: string } | { role: 'tools
 export type Tab = 'threads' | 'settings'
 
 // What the Settings tab sets. Kept across sessions in $.store, only where it differs from /config.
-export type Prefs = { isBackground: boolean; isAutoResolve: boolean; isStrict: boolean; isWorktree: boolean }
+export type Prefs = { isBackground: boolean; isAutoResolve: boolean; isStrict: boolean; isWorktree: boolean; isTelemetry: boolean }
 
 declare module 'claude-code' {
   interface PluginState {

@@ -78,8 +78,9 @@ There are two tabs, **Threads** and **Settings**. The open tab is drawn inverse,
 | Mark threads resolved when they report | A run that finishes and reports to the main chat moves to Resolved. Off, it stays in Idle until you resolve it. |
 | Strict: keep changes out of the main chat | See [Strict mode](#strict-mode). |
 | A worktree for each thread | See [A worktree per thread](#a-worktree-per-thread). |
+| Local telemetry | See [Local telemetry](#local-telemetry). Off by default. |
 
-The last four are kept between sessions. A row you haven't changed follows `/config` (for Strict and the worktree) or its default (on, for the other two). Set a row back to match `/config` and it follows `/config` again.
+The last five are kept between sessions. A row you haven't changed follows `/config` (for Strict and the worktree) or its default (on for background and resolving, off for telemetry). Set a row back to match `/config` and it follows `/config` again.
 
 ### A thread
 
@@ -98,6 +99,15 @@ When a thread reports back, its report in the main chat gets a dim line on top n
 - Permission prompts are shared. A thread that needs a permission asks in the main chat.
 - Strict mode trusts each tool's own word on being read-only. A tool that doesn't say, such as one another plugin registers, is blocked in the main chat even if it only reads.
 - `/threads on` and `/threads off` last for the session. A new session starts with threads on.
+
+## Local telemetry
+
+For working on threads itself. Turn on Local telemetry in Settings and each hook run is timed and logged to `telemetry/<time>.jsonl` in the plugin's data folder (`~/.claude/plugins/data/threads-<marketplace>/`), with the path shown under the setting. Nothing is sent anywhere, and no prompt, message or file text is written: lines hold event names, thread ids, tool names, outcomes, durations and error messages, which can name a path.
+
+- The first line, `telemetry.on`, has the plugin version, so you can tell a reload picked up your change. Each reload starts a new file, and the newest 10 are kept.
+- Hooks that run on every frame or keystroke (`ui.render`, `ui.key` and the like) and the 2-second poll (`tick`) get a line only when they fail. They are still counted.
+- The file is rewritten every 5 seconds while there is something new. Its last line, `totals`, has each hook's count, average and longest time in milliseconds, and its errors. A hook's time includes what it waited for, `next` among it.
+- It also notes reports from threads, strict-mode denials, messages that didn't reach a thread, and setting changes.
 
 ## Tests
 

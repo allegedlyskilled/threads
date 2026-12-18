@@ -3,6 +3,7 @@ import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import type { Group, Prefs, Said, Steps, Tab, Thread } from '../types'
 import { age, COORDINATOR, fold, foldLine, groupOf, isUnread, merge, pips, STRICT, statusLine, stepsOf } from './model'
+import { enableTelemetry, flushTelemetry, note, span, startTelemetry, telemetryFile, timed } from './telemetry'
 
 const isOn = atom({ plugin: 'threads', key: 'isOn' } as const, true)
 export const threads = atom({ plugin: 'threads', key: 'threads' } as const, [] as Thread[])
@@ -52,6 +53,7 @@ const SETTINGS: { key: 'on' | keyof Prefs; label: string; note: string }[] = [
   { key: 'isAutoResolve', label: 'Mark threads resolved when they report', note: 'A run that finishes and reports to the main chat moves to Resolved' },
   { key: 'isStrict', label: 'Strict: keep changes out of the main chat', note: 'The main chat may only read; anything that changes files or runs commands goes to a thread' },
   { key: 'isWorktree', label: 'A worktree for each thread', note: 'Each new thread works in a git worktree of its own, so two threads cannot collide; you merge their branches back' },
+  { key: 'isTelemetry', label: 'Local telemetry', note: 'Logs which hooks ran, their timings and errors to a file in the plugin data folder on this machine. Nothing is sent anywhere' },
 ]
 // Where the surface last seated the pane, or 'closed' once it closed.
 let seat = 'none'
@@ -177,7 +179,10 @@ async function steer($: EngineInterface, text: string): Promise<void> {
   if (id === null || !text.trim()) return
   const r = await $.session.send({ to: { agentId: id }, text: STEER + text })
   // Kept in the box when it didn't go, so nothing typed is lost.
-  if (!r.isDelivered) return void $.ui.toast(`Not sent: ${r.reason}`)
+  if (!r.isDelivered) {
+    note('steer.undelivered', { reason: r.reason })
+    return void $.ui.toast(`Not sent: ${r.reason}`)
+  }
   // The session.send hook below may not hear this plugin's own send, so a resolved thread reopens here too.
   await resolve($, id, false)
   await update($, draft, () => '')
@@ -206,7 +211,7 @@ const isMainChange = (e: { agentId?: string; tool: string; isReadOnly?: true }, 
   (typeof next.origin?.plugin !== 'string' || next.origin.plugin === 'engine')
 
 // What /config sets, filled in by register; a setting changed in the Settings tab overrides it.
-let base: Prefs = { isBackground: true, isAutoResolve: true, isStrict: false, isWorktree: false }
+let base: Prefs = { isBackground: true, isAutoResolve: true, isStrict: false, isWorktree: false, isTelemetry: false }
 
 async function prefsOf($: EngineInterface): Promise<Prefs> {
   return { ...base, ...(await read($, changed)) }
@@ -219,465 +224,521 @@ async function setSetting($: EngineInterface, key: keyof Prefs, value: boolean):
   else next[key] = value
   await update($, changed, () => next)
   await $.store.set('settings', next).catch(() => $.ui.toast('Changed for this session only: the setting could not be saved'))
+  note('setting', { key, value })
+  if (key === 'isTelemetry') await enableTelemetry($, value)
+}
+
+// The 2 s poll, timed as `tick`, so a failing one shows in the telemetry.
+async function tick($: EngineInterface): Promise<void> {
+  const t = performance.now()
+  await refresh($).then(
+    () => timed('tick', performance.now() - t),
+    err => timed('tick', performance.now() - t, err),
+  )
 }
 
 export const register: Register = (on, options) => {
   base = { ...base, isStrict: options?.strict === true, isWorktree: options?.worktree === true }
 
-  on('session.start', async ($, e, next) => {
-    await $.command.register({
-      name: 'threads',
-      description: 'Show the background threads; /threads on or off routes work to them',
-      argumentHint: '[on|off]',
-    })
-    const saved = await $.store.get('settings').catch(() => undefined)
-    await update($, changed, () => (saved && typeof saved === 'object' ? (saved as Partial<Prefs>) : {}))
-    $.clock.every(2000, () => void refresh($).catch(() => undefined))
-    return next(e)
-  })
+  on('session.start', ($, e, next) =>
+    span('session.start', async () => {
+      await $.command.register({
+        name: 'threads',
+        description: 'Show the background threads; /threads on or off routes work to them',
+        argumentHint: '[on|off]',
+      })
+      const saved = await $.store.get('settings').catch(() => undefined)
+      await update($, changed, () => (saved && typeof saved === 'object' ? (saved as Partial<Prefs>) : {}))
+      await startTelemetry($, (await prefsOf($)).isTelemetry)
+      $.clock.every(2000, () => void tick($))
+      return next(e)
+    }),
+  )
+
+  on('session.end', ($, e, next) =>
+    span('session.end', async () => {
+      await flushTelemetry($)
+      return next(e)
+    }),
+  )
 
   // The typeahead hears a token only once one is typed, so `/threads ` alone gets the hint above.
-  on('prompt.autocomplete', async ($, e, next) => {
-    if (!/^\s*\/threads\s+$/.test(e.text.slice(0, e.start))) return next(e)
-    const r = await next(e)
-    return { suggestions: [...r.suggestions, ...ARGS.filter(a => a.text.startsWith(e.token) && a.text !== e.token)] }
-  })
+  on('prompt.autocomplete', ($, e, next) =>
+    span('prompt.autocomplete', async () => {
+      if (!/^\s*\/threads\s+$/.test(e.text.slice(0, e.start))) return next(e)
+      const r = await next(e)
+      return { suggestions: [...r.suggestions, ...ARGS.filter(a => a.text.startsWith(e.token) && a.text !== e.token)] }
+    }),
+  )
 
   // Every agent the main chat starts runs in the background, so the chat stays free. Teammates,
   // workflow agents, forks and resumes take no `background` rewrite.
-  on('agent.spawn', async ($, e, next) => {
-    const isOurs = e.parentAgentId === undefined && !e.isTeammate && !e.workflow && !e.fork && !e.resume
-    if (!isOurs || e.background || !(await read($, isOn)) || !(await prefsOf($)).isBackground) return next(e)
-    return next({ ...e, background: true })
-  }).catch(($, e, next) => next(e))
+  on('agent.spawn', ($, e, next) =>
+    span('agent.spawn', async () => {
+      const isOurs = e.parentAgentId === undefined && !e.isTeammate && !e.workflow && !e.fork && !e.resume
+      if (!isOurs || e.background || !(await read($, isOn)) || !(await prefsOf($)).isBackground) return next(e)
+      return next({ ...e, background: true })
+    }),
+  ).catch(($, e, next) => next(e))
 
   // Each agent the main chat starts gets a git worktree of its own, when that setting is on. Forks keep the parent's folder.
-  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
-    if (e.tool !== 'Agent' || e.agentId !== undefined || e.isolation || e.subagent_type === 'fork') return next(e)
-    if (typeof next.origin?.plugin === 'string' && next.origin.plugin !== 'engine') return next(e)
-    if (!(await read($, isOn)) || !(await prefsOf($)).isWorktree) return next(e)
-    return next({ ...e, isolation: 'worktree' })
-  }).catch(($, e, next) => next(e))
+  on('tool.call', { tool: 'Agent' }, ($, e, next) =>
+    span('tool.call Agent', async () => {
+      if (e.tool !== 'Agent' || e.agentId !== undefined || e.isolation || e.subagent_type === 'fork') return next(e)
+      if (typeof next.origin?.plugin === 'string' && next.origin.plugin !== 'engine') return next(e)
+      if (!(await read($, isOn)) || !(await prefsOf($)).isWorktree) return next(e)
+      return next({ ...e, isolation: 'worktree' })
+    }),
+  ).catch(($, e, next) => next(e))
 
   // A run that finished and reported to the main chat is done; a failed or stopped one stays idle.
   // The refresh first, since a report can land before the poll has seen the agent.
-  on('agent.report', async ($, e, next) => {
-    const r = await next(e)
-    if (e.parentAgentId === undefined && e.status === 'completed') {
-      await refresh($)
-      if ((await prefsOf($)).isAutoResolve) await resolve($, e.agentId, true)
-    }
-    return r
-  }).catch(($, e, next) => next(e))
+  on('agent.report', ($, e, next) =>
+    span('agent.report', async () => {
+      const r = await next(e)
+      if (e.parentAgentId === undefined) note('thread.report', { id: e.agentId, status: e.status })
+      if (e.parentAgentId === undefined && e.status === 'completed') {
+        await refresh($)
+        if ((await prefsOf($)).isAutoResolve) await resolve($, e.agentId, true)
+      }
+      return r
+    }),
+  ).catch(($, e, next) => next(e))
 
   // A SendMessage to a resolved thread puts it back to work, so it reopens.
-  on('session.send', async ($, e, next) => {
-    const hit = (await read($, threads)).filter(k => k.isResolved && (k.id === e.to || k.name === e.to))
-    for (const t of hit) await resolve($, t.id, false)
-    return next(e)
-  }).catch(($, e, next) => next(e))
+  on('session.send', ($, e, next) =>
+    span('session.send', async () => {
+      const hit = (await read($, threads)).filter(k => k.isResolved && (k.id === e.to || k.name === e.to))
+      for (const t of hit) await resolve($, t.id, false)
+      return next(e)
+    }),
+  ).catch(($, e, next) => next(e))
 
   // Only the person's own prompts: slash commands and unseen (meta) prompts go through as they are.
-  on('prompt.submit', async ($, e, next) => {
-    if (e.command || e.isMeta || !(await read($, isOn))) return next(e)
-    const routing = (await prefsOf($)).isStrict ? `${COORDINATOR}\n${STRICT}` : COORDINATOR
-    return next({ ...e, context: [...(e.context ?? []), routing] })
-  }).catch(($, e, next) => next(e))
+  on('prompt.submit', ($, e, next) =>
+    span('prompt.submit', async () => {
+      if (e.command || e.isMeta || !(await read($, isOn))) return next(e)
+      const routing = (await prefsOf($)).isStrict ? `${COORDINATOR}\n${STRICT}` : COORDINATOR
+      return next({ ...e, context: [...(e.context ?? []), routing] })
+    }),
+  ).catch(($, e, next) => next(e))
 
   // Strict only. Fails closed: when the settings can't be read and /config set strict, the main loop still may not write.
-  on('tool.check', async ($, e, next) => {
-    if (isMainChange(e, next) && (await read($, isOn)) && (await prefsOf($)).isStrict) return { decision: 'deny', reason: DENY }
-    return next(e)
-  }).catch(($, e, next) => (base.isStrict && isMainChange(e, next) ? { decision: 'deny', reason: DENY } : next(e)))
+  on('tool.check', ($, e, next) =>
+    span('tool.check', async () => {
+      if (isMainChange(e, next) && (await read($, isOn)) && (await prefsOf($)).isStrict) {
+        note('strict.deny', { tool: e.tool })
+        return { decision: 'deny', reason: DENY }
+      }
+      return next(e)
+    }),
+  ).catch(($, e, next) => (base.isStrict && isMainChange(e, next) ? { decision: 'deny', reason: DENY } : next(e)))
 
-  on('command.run', { command: 'threads' }, async ($, e) => {
-    const arg = e.args.trim()
-    if (arg === 'off') {
-      await update($, isOn, () => false)
-      return { text: 'Threads off: this chat works on its own again.' }
-    }
-    if (arg === 'on') {
-      await update($, isOn, () => true)
-      return { text: 'Threads on.' }
-    }
-    if (arg === '') {
-      const isPlaced = await openThreads($, e.presentation.columns < DOCK_COLUMNS)
-      return isPlaced ? {} : { text: 'Threads is open but this surface is not showing it right now.' }
-    }
-    return { text: 'Usage: /threads [on|off]' }
-  })
+  on('command.run', { command: 'threads' }, ($, e) =>
+    span('command.run threads', async () => {
+      const arg = e.args.trim()
+      if (arg === 'off') {
+        await update($, isOn, () => false)
+        return { text: 'Threads off: this chat works on its own again.' }
+      }
+      if (arg === 'on') {
+        await update($, isOn, () => true)
+        return { text: 'Threads on.' }
+      }
+      if (arg === '') {
+        const isPlaced = await openThreads($, e.presentation.columns < DOCK_COLUMNS)
+        return isPlaced ? {} : { text: 'Threads is open but this surface is not showing it right now.' }
+      }
+      return { text: 'Usage: /threads [on|off]' }
+    }),
+  )
 
   // Escape steps back from a thread to the list, and from either tab closes the pane. ←→ change tabs;
   // in a thread they are left to the steer box.
-  on('ui.key', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
-    // Every key typed into the steer box passes here, so anything else goes on before a read.
-    if (e.ctrl || e.meta || !['escape', 'left', 'right'].includes(e.key)) return next(e)
-    const isList = (await read($, picked)) === null
-    if (e.key === 'escape') {
-      if (!isList) await pick($, null)
-      else await $.ui.close({ id: PANE })
-      return {}
-    }
-    if (isList && (e.key === 'left' || e.key === 'right')) {
-      await showTab($, stepTab(await tabOf($), e.key === 'right' ? 1 : -1))
-      return {}
-    }
-    return next(e)
-  })
+  on('ui.key', { component: 'Pane', requestId: PANE }, ($, e, next) =>
+    span(`ui.key Pane ${PANE}`, async () => {
+      // Every key typed into the steer box passes here, so anything else goes on before a read.
+      if (e.ctrl || e.meta || !['escape', 'left', 'right'].includes(e.key)) return next(e)
+      const isList = (await read($, picked)) === null
+      if (e.key === 'escape') {
+        if (!isList) await pick($, null)
+        else await $.ui.close({ id: PANE })
+        return {}
+      }
+      if (isList && (e.key === 'left' || e.key === 'right')) {
+        await showTab($, stepTab(await tabOf($), e.key === 'right' ? 1 : -1))
+        return {}
+      }
+      return next(e)
+    }),
+  )
 
   // The pane's focus ring, remembered so the steer box's border lights up while it has it.
-  on('ui.focus', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
-    await update($, isSteering, () => e.element === 'steer')
-    return next(e)
-  }).catch(($, e, next) => next(e))
+  on('ui.focus', { component: 'Pane', requestId: PANE }, ($, e, next) =>
+    span(`ui.focus Pane ${PANE}`, async () => {
+      await update($, isSteering, () => e.element === 'steer')
+      return next(e)
+    }),
+  ).catch(($, e, next) => next(e))
 
   // However the pane closes, the poll stops reading the open thread's transcript.
-  on('ui.close', { id: PANE }, async ($, e, next) => {
-    seat = 'closed'
-    return next(e)
-  })
+  on('ui.close', { id: PANE }, ($, e, next) =>
+    span(`ui.close ${PANE}`, async () => {
+      seat = 'closed'
+      return next(e)
+    }),
+  )
 
   // Third-party bands stay on top in their order; ours sit below them in BANDS order. gitsight runs the same function.
   // shortcut: a third-party list hook that sits inside ours in the chain still has the last say on order.
-  on('ui.render', { component: 'AbovePromptList' }, ($, e, next) => {
-    const rows = e.props.rows
-    if (!rows.some(r => bandRank(r) === BANDS.indexOf('threads'))) return next(e)
-    return next({ ...e, props: { ...e.props, rows: orderBands(rows) } })
-  }).catch(($, e, next) => next(e))
+  on('ui.render', { component: 'AbovePromptList' }, ($, e, next) =>
+    span('ui.render AbovePromptList', async () => {
+      const rows = e.props.rows
+      if (!rows.some(r => bandRank(r) === BANDS.indexOf('threads'))) return next(e)
+      return next({ ...e, props: { ...e.props, rows: orderBands(rows) } })
+    }),
+  ).catch(($, e, next) => next(e))
 
   // One row under a dim rule, as gitsight's band: the name and the counts on the left, each its own
   // button, and on the right new output to read when there is some. Shown whenever threads is on;
   // resolved threads are done, so they aren't counted.
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey || !(await read($, isOn))) return next(e)
-    const list = await read($, threads)
-    const isNarrow = e.props.bodyColumns < DOCK_COLUMNS
-    const working = list.filter(t => groupOf(t) === 'working').length
-    const idle = list.filter(t => groupOf(t) === 'idle').length
-    const unread = list.filter(isNew).length
-    const { Box, Button, Text } = $.ui.resolve(e)
-    const dot = <Text dimColor>{'  ·  '}</Text>
-    return (
-      <Box flexDirection="column">
-        <Box height={1} overflow="hidden">
-          <Text dimColor>{'─'.repeat(e.props.bodyColumns + 10)}</Text>
-        </Box>
-        <Box justifyContent="space-between">
-          <Box>
-            <Button key="threads" plain onPress={() => openThreads($, isNarrow)}>
-              <Text bold>⟳ threads</Text>
-            </Button>
-            {dot}
-            {working > 0 && <Button key="working" plain label={`${working} working`} onPress={() => openThreads($, isNarrow, 'working')} />}
-            {working > 0 && idle > 0 && dot}
-            {idle > 0 && <Button key="idle" plain label={`${idle} idle`} onPress={() => openThreads($, isNarrow, 'idle')} />}
-            {working + idle === 0 && <Text dimColor>no open threads</Text>}
+  on('ui.render', { component: 'AbovePrompt' }, ($, e, next) =>
+    span('ui.render AbovePrompt', async () => {
+      if (e.props.hasSurvey || !(await read($, isOn))) return next(e)
+      const list = await read($, threads)
+      const isNarrow = e.props.bodyColumns < DOCK_COLUMNS
+      const working = list.filter(t => groupOf(t) === 'working').length
+      const idle = list.filter(t => groupOf(t) === 'idle').length
+      const unread = list.filter(isNew).length
+      const { Box, Button, Text } = $.ui.resolve(e)
+      const dot = <Text dimColor>{'  ·  '}</Text>
+      return (
+        <Box flexDirection="column">
+          <Box height={1} overflow="hidden">
+            <Text dimColor>{'─'.repeat(e.props.bodyColumns + 10)}</Text>
           </Box>
-          <Box gap={2}>
-            {unread > 0 && (
-              <Button
-                key="new"
-                plain
-                label={`• ${unread} new`}
-                onPress={async () => {
-                  // Looked up on press: by then the person may have read it in the pane.
-                  const t = ordered(await read($, threads)).find(isNew)
-                  await openThreads($, isNarrow)
-                  if (t) await pick($, t.id)
-                }}
-              />
-            )}
+          <Box justifyContent="space-between">
+            <Box>
+              <Button key="threads" plain onPress={() => openThreads($, isNarrow)}>
+                <Text bold>⟳ threads</Text>
+              </Button>
+              {dot}
+              {working > 0 && <Button key="working" plain label={`${working} working`} onPress={() => openThreads($, isNarrow, 'working')} />}
+              {working > 0 && idle > 0 && dot}
+              {idle > 0 && <Button key="idle" plain label={`${idle} idle`} onPress={() => openThreads($, isNarrow, 'idle')} />}
+              {working + idle === 0 && <Text dimColor>no open threads</Text>}
+            </Box>
+            <Box gap={2}>
+              {unread > 0 && (
+                <Button
+                  key="new"
+                  plain
+                  label={`• ${unread} new`}
+                  onPress={async () => {
+                    // Looked up on press: by then the person may have read it in the pane.
+                    const t = ordered(await read($, threads)).find(isNew)
+                    await openThreads($, isNarrow)
+                    if (t) await pick($, t.id)
+                  }}
+                />
+              )}
+            </Box>
           </Box>
         </Box>
-      </Box>
-    )
-  })
+      )
+    }),
+  )
 
   // A thread's report in the main chat gets a header naming the thread, which opens it in the pane.
   // The engine's row stays as it is: every other row, and the text, pass through untouched.
-  on('ui.render', { component: 'UserMessage', props: { origin: { kind: 'task-notification' } } }, async ($, e, next) => {
-    const id = e.props.task?.id
-    const t = id === undefined ? undefined : (await read($, threads)).find(k => k.id === id)
-    if (!t) return next(e)
-    const row = await next(e)
-    const isFailed = e.props.task?.status === 'failed' || e.props.task?.status === 'killed'
-    const head = `╰ ${t.title} ${isFailed ? '✗' : '✓'}`
-    const { Box, Button, Text } = $.ui.resolve(e)
-    return (
-      <Box flexDirection="column">
-        <Button
-          key={`report:${t.id}`}
-          plain
-          label={head}
-          onPress={async () => {
-            await openThreads($, (e.viewport?.columns ?? DOCK_COLUMNS) < DOCK_COLUMNS)
-            await pick($, t.id)
-          }}
-        >
-          <Text dimColor>{head}</Text>
-        </Button>
-        {row}
-      </Box>
-    )
-  }).catch(($, e, next) => next(e))
-
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    // Full, then inline with nothing asking the person: they pressed Esc, which the surface keeps
-    // to leave full screen. Docked, then inline: the window got too narrow. Either way it closes
-    // rather than squeezing above the prompt.
-    const isLeft = seat === 'full' && e.props.placement === 'inline' && !e.props.isPromptCovered
-    const isClosing = isLeft || (seat === 'dock' && e.props.placement === 'inline')
-    seat = e.props.placement
-    if (isClosing) void $.ui.close({ id: PANE }).catch(() => undefined)
-    const { Box, Button, Input, Text } = $.ui.resolve(e)
-    const list = await read($, threads)
-    const id = await read($, picked)
-    const t = list.find(k => k.id === id)
-    const current = await tabOf($)
-    const now = await $.clock.now()
-    const width = e.props.bodyColumns
-    // A rule fills whatever width the pane lays it out at: the over-long line wraps and the one-row box hides the rest.
-    const rule = (
-      <Box height={1} overflow="hidden">
-        <Text dimColor>{'─'.repeat(width + 10)}</Text>
-      </Box>
-    )
-    const heading = (k: Thread) => {
-      const [mark, color] = MARKS[groupOf(k)]
-      const isDone = k.isResolved
+  on('ui.render', { component: 'UserMessage', props: { origin: { kind: 'task-notification' } } }, ($, e, next) =>
+    span('ui.render UserMessage', async () => {
+      const id = e.props.task?.id
+      const t = id === undefined ? undefined : (await read($, threads)).find(k => k.id === id)
+      if (!t) return next(e)
+      const row = await next(e)
+      const isFailed = e.props.task?.status === 'failed' || e.props.task?.status === 'killed'
+      const head = `╰ ${t.title} ${isFailed ? '✗' : '✓'}`
+      const { Box, Button, Text } = $.ui.resolve(e)
       return (
-        <Box gap={1}>
-          <Text color={color} dimColor={isDone}>{mark}</Text>
-          <Box flexGrow={1} flexShrink={1}>
-            <Text bold dimColor={isDone} wrap="truncate-end">{k.title}</Text>
-          </Box>
-          <Box flexShrink={0}>
-            {/* New output since the person last looked takes the age's place. */}
-            {isNew(k) ? <Text color="suggestion">•</Text> : <Text dimColor>{age(now - k.at)}</Text>}
-          </Box>
+        <Box flexDirection="column">
+          <Button
+            key={`report:${t.id}`}
+            plain
+            label={head}
+            onPress={async () => {
+              await openThreads($, (e.viewport?.columns ?? DOCK_COLUMNS) < DOCK_COLUMNS)
+              await pick($, t.id)
+            }}
+          >
+            <Text dimColor>{head}</Text>
+          </Button>
+          {row}
         </Box>
       )
-    }
+    }),
+  ).catch(($, e, next) => next(e))
 
-    // Laid out as gitsight's pane: a rule, the header, a rule, the body, then a rule and the key
-    // hints. The body scrolls (in the terminal) while the header and footer stay put. Inline, the
-    // footer offers the whole window, coming back to the same tab or thread.
-    const frame = (head: RenderChildren, body: RenderChildren, hints: string, field?: RenderChildren) => (
-      <Box flexDirection="column" paddingX={1}>
-        {rule}
-        {head}
-        {rule}
-        <Box flexDirection="column" overflowY="scroll">
-          {body}
+  on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) =>
+    span(`ui.render Pane ${PANE}`, async () => {
+      // Full, then inline with nothing asking the person: they pressed Esc, which the surface keeps
+      // to leave full screen. Docked, then inline: the window got too narrow. Either way it closes
+      // rather than squeezing above the prompt.
+      const isLeft = seat === 'full' && e.props.placement === 'inline' && !e.props.isPromptCovered
+      const isClosing = isLeft || (seat === 'dock' && e.props.placement === 'inline')
+      seat = e.props.placement
+      if (isClosing) void $.ui.close({ id: PANE }).catch(() => undefined)
+      const { Box, Button, Input, Text } = $.ui.resolve(e)
+      const list = await read($, threads)
+      const id = await read($, picked)
+      const t = list.find(k => k.id === id)
+      const current = await tabOf($)
+      const now = await $.clock.now()
+      const width = e.props.bodyColumns
+      // A rule fills whatever width the pane lays it out at: the over-long line wraps and the one-row box hides the rest.
+      const rule = (
+        <Box height={1} overflow="hidden">
+          <Text dimColor>{'─'.repeat(width + 10)}</Text>
         </Box>
-        {field}
-        {rule}
-        {e.props.placement === 'inline' ? (
-          <Box justifyContent="space-between" gap={2}>
-            <Box flexShrink={1}>
-              <Text dimColor wrap="wrap">{hints}</Text>
+      )
+      const heading = (k: Thread) => {
+        const [mark, color] = MARKS[groupOf(k)]
+        const isDone = k.isResolved
+        return (
+          <Box gap={1}>
+            <Text color={color} dimColor={isDone}>{mark}</Text>
+            <Box flexGrow={1} flexShrink={1}>
+              <Text bold dimColor={isDone} wrap="truncate-end">{k.title}</Text>
             </Box>
-            <Button
-              key="full"
-              plain
-              onPress={async () => {
-                const kept = await read($, draft)
-                await openThreads($, true)
-                if (current === 'settings') await showTab($, 'settings')
-                if (!t) return
-                await pick($, t.id)
-                await update($, draft, () => kept)
-              }}
-            >
-              <Text bold color="permission">[⤢ Full screen]</Text>
-            </Button>
+            <Box flexShrink={0}>
+              {/* New output since the person last looked takes the age's place. */}
+              {isNew(k) ? <Text color="suggestion">•</Text> : <Text dimColor>{age(now - k.at)}</Text>}
+            </Box>
           </Box>
-        ) : (
-          <Text dimColor wrap="wrap">{hints}</Text>
-        )}
-      </Box>
-    )
+        )
+      }
 
-    if (!t) {
-      // The tab row fits the pane's width: icons and words while they fit, then words only, then
-      // only the open tab keeps its word. Threads carries the count of open ones, as the band does.
-      const count = (k: Tab) => (k === 'settings' ? '' : ` ${list.filter(x => groupOf(x) !== 'resolved').length}`)
-      const tabText = (k: (typeof TABS)[number], fit: 'full' | 'words' | 'icons') =>
-        (fit === 'full' ? `${k.icon} ${k.word}` : fit === 'words' || k.id === current ? k.word : k.icon) + count(k.id)
-      const fit = (['full', 'words', 'icons'] as const).find(f => TABS.reduce((n, k) => n + tabText(k, f).length + 3, 0) <= width - 2) ?? 'icons'
-      const tabs = (
-        <Box gap={1}>
-          {TABS.map(k => (
-            <Button key={`tab-${k.id}`} plain onPress={() => showTab($, k.id)}>
-              {k.id === current ? <Text bold backgroundColor="permission" color="inverseText">{` ${tabText(k, fit)} `}</Text> : <Text>{` ${tabText(k, fit)} `}</Text>}
-            </Button>
-          ))}
+      // Laid out as gitsight's pane: a rule, the header, a rule, the body, then a rule and the key
+      // hints. The body scrolls (in the terminal) while the header and footer stay put. Inline, the
+      // footer offers the whole window, coming back to the same tab or thread.
+      const frame = (head: RenderChildren, body: RenderChildren, hints: string, field?: RenderChildren) => (
+        <Box flexDirection="column" paddingX={1}>
+          {rule}
+          {head}
+          {rule}
+          <Box flexDirection="column" overflowY="scroll">
+            {body}
+          </Box>
+          {field}
+          {rule}
+          {e.props.placement === 'inline' ? (
+            <Box justifyContent="space-between" gap={2}>
+              <Box flexShrink={1}>
+                <Text dimColor wrap="wrap">{hints}</Text>
+              </Box>
+              <Button
+                key="full"
+                plain
+                onPress={async () => {
+                  const kept = await read($, draft)
+                  await openThreads($, true)
+                  if (current === 'settings') await showTab($, 'settings')
+                  if (!t) return
+                  await pick($, t.id)
+                  await update($, draft, () => kept)
+                }}
+              >
+                <Text bold color="permission">[⤢ Full screen]</Text>
+              </Button>
+            </Box>
+          ) : (
+            <Text dimColor wrap="wrap">{hints}</Text>
+          )}
         </Box>
       )
 
-      if (current === 'settings') {
-        const prefs = await prefsOf($)
-        const isThreadsOn = await read($, isOn)
-        return frame(
-          tabs,
-          <Box flexDirection="column" gap={1} marginTop={1}>
-            {SETTINGS.map(s => {
-              const value = s.key === 'on' ? isThreadsOn : prefs[s.key]
-              const key = s.key
-              return (
-                <Box key={`setting:${key}`} flexDirection="column">
-                  {/* As gitsight's settings: what is on is bold in the selection colour. */}
-                  <Button key={`set:${key}`} plain dimColor={!value} onPress={() => (key === 'on' ? update($, isOn, v => !v) : setSetting($, key, !value))}>
-                    {value ? <Text bold color="permission">{`● ${s.label}`}</Text> : `○ ${s.label}`}
-                  </Button>
-                  <Text dimColor wrap="wrap">{`  ${s.note}`}</Text>
-                </Box>
-              )
-            })}
-          </Box>,
-          '←→ tabs · ↑↓ move · enter toggle · esc close',
+      if (!t) {
+        // The tab row fits the pane's width: icons and words while they fit, then words only, then
+        // only the open tab keeps its word. Threads carries the count of open ones, as the band does.
+        const count = (k: Tab) => (k === 'settings' ? '' : ` ${list.filter(x => groupOf(x) !== 'resolved').length}`)
+        const tabText = (k: (typeof TABS)[number], fit: 'full' | 'words' | 'icons') =>
+          (fit === 'full' ? `${k.icon} ${k.word}` : fit === 'words' || k.id === current ? k.word : k.icon) + count(k.id)
+        const fit = (['full', 'words', 'icons'] as const).find(f => TABS.reduce((n, k) => n + tabText(k, f).length + 3, 0) <= width - 2) ?? 'icons'
+        const tabs = (
+          <Box gap={1}>
+            {TABS.map(k => (
+              <Button key={`tab-${k.id}`} plain onPress={() => showTab($, k.id)}>
+                {k.id === current ? <Text bold backgroundColor="permission" color="inverseText">{` ${tabText(k, fit)} `}</Text> : <Text>{` ${tabText(k, fit)} `}</Text>}
+              </Button>
+            ))}
+          </Box>
         )
-      }
 
-      const shown = ordered(list)
-      const isResolvedOpen = await read($, showResolved)
-      const inner = Math.max(20, width - 4)
-      // As gitsight's sections: a dim capitalised title and count ruled to the edge; a toggle, if
-      // any, ends the rule at the right, and the whole row presses it.
-      const section = (title: string, toggle?: { key: string; label: string; press: () => unknown }) => {
-        const row = (
-          <Box width={inner} gap={1}>
-            <Text dimColor wrap="truncate-end">{`${title} ${'─'.repeat(Math.max(0, inner - title.length - 1 - (toggle ? 1 + toggle.label.length : 0)))}`}</Text>
-            {toggle && <Text dimColor>{toggle.label}</Text>}
-          </Box>
-        )
-        return toggle ? (
-          <Button key={toggle.key} plain label={`${title} ${toggle.label}`} onPress={toggle.press}>
-            {row}
-          </Button>
-        ) : (
-          row
-        )
-      }
-      return frame(
-        tabs,
-        shown.length === 0 ? (
-          <Box marginTop={1}>
-            <Text dimColor>No threads yet. Work you ask for starts one.</Text>
-          </Box>
-        ) : (
-          <Box flexDirection="column" gap={1} marginTop={1}>
-            {GROUPS.flatMap(g => {
-              const rows = shown.filter(k => groupOf(k) === g)
-              if (rows.length === 0) return []
-              const title = `${g.toUpperCase()} ${rows.length}`
-              // Resolved is done work: folded by default, and when open one dim line a thread, with no status line.
-              if (g === 'resolved')
-                return [
-                  <Box key="group:resolved" flexDirection="column" gap={1}>
-                    {section(title, { key: 'resolved', label: isResolvedOpen ? '⌄' : '›', press: () => update($, showResolved, v => !v) })}
-                    {isResolvedOpen &&
-                      rows.map(k => (
-                        <Button key={`row:${k.id}`} plain label={k.title} onPress={() => pick($, k.id)}>
-                          <Box gap={1}>
-                            <Text color="success" dimColor>✓</Text>
-                            <Box flexGrow={1} flexShrink={1}>
-                              <Text dimColor wrap="truncate-end">{k.title}</Text>
-                            </Box>
-                            <Box flexShrink={0}>
-                              <Text dimColor>{age(now - k.at)}</Text>
-                            </Box>
-                          </Box>
-                        </Button>
-                      ))}
-                  </Box>,
-                ]
-              return [
-                <Box key={`group:${g}`} flexDirection="column" gap={1}>
-                  {section(title)}
-                  {rows.map(k => (
-                    // A Button holding a Box is a card: the terminal marks its focus with a bar at the left, not inverse.
-                    <Button key={`row:${k.id}`} plain label={k.title} onPress={() => pick($, k.id)}>
-                      <Box flexDirection="column">
-                        {heading(k)}
-                        {(k.line || pips(k.steps)) && (
-                          <Box paddingLeft={2} gap={1}>
-                            {pips(k.steps) && (
-                              <Box flexShrink={0}>
-                                <Text>{pips(k.steps)}</Text>
-                              </Box>
-                            )}
-                            {k.line && <Text dimColor wrap="truncate-end">{k.line}</Text>}
-                          </Box>
-                        )}
-                      </Box>
+        if (current === 'settings') {
+          const prefs = await prefsOf($)
+          const isThreadsOn = await read($, isOn)
+          return frame(
+            tabs,
+            <Box flexDirection="column" gap={1} marginTop={1}>
+              {SETTINGS.map(s => {
+                const value = s.key === 'on' ? isThreadsOn : prefs[s.key]
+                const key = s.key
+                return (
+                  <Box key={`setting:${key}`} flexDirection="column">
+                    {/* As gitsight's settings: what is on is bold in the selection colour. */}
+                    <Button key={`set:${key}`} plain dimColor={!value} onPress={() => (key === 'on' ? update($, isOn, v => !v) : setSetting($, key, !value))}>
+                      {value ? <Text bold color="permission">{`● ${s.label}`}</Text> : `○ ${s.label}`}
                     </Button>
-                  ))}
-                </Box>,
-              ]
-            })}
-          </Box>
-        ),
-        '←→ tabs · ↑↓ move · enter open · esc close',
-      )
-    }
+                    <Text dimColor wrap="wrap">{`  ${s.note}`}</Text>
+                    {key === 'isTelemetry' && value && telemetryFile() && <Text dimColor wrap="wrap">{`  ${telemetryFile()}`}</Text>}
+                  </Box>
+                )
+              })}
+            </Box>,
+            '←→ tabs · ↑↓ move · enter toggle · esc close',
+          )
+        }
 
-    const said = await read($, transcript)
-    const steering = await read($, isSteering)
-    return frame(
-      <Box flexDirection="column">
-        <Box justifyContent="space-between">
-          <Button key="back" plain onPress={() => pick($, null)}>
-            <Text bold color="permission">[‹ Back]</Text>
-          </Button>
-          <Button key="resolve" plain label={t.isResolved ? '[↺ Reopen]' : '[✓ Resolve]'} onPress={() => resolve($, t.id, !t.isResolved)} />
-        </Box>
-        <Box marginTop={1}>{heading(t)}</Box>
-        {pips(t.steps) && (
-          <Box paddingLeft={2}>
-            <Text>{pips(t.steps)}</Text>
-          </Box>
-        )}
-      </Box>,
-      <Box flexDirection="column">
-        {said.length === 0 && (
-          <Box marginTop={1}>
-            <Text dimColor>Nothing said yet.</Text>
-          </Box>
-        )}
-        {said.map((m, i) => {
-          if (m.role === 'tools')
-            return (
-              <Box key={`said-${i}`} marginTop={1} paddingLeft={2}>
-                <Text dimColor wrap="truncate-end">{foldLine(m)}</Text>
-              </Box>
-            )
-          // What the person typed here reads as their own words, without the note steer() wraps it in.
-          const typed = m.role === 'user' ? typedHere(m.text) : null
-          return (
-            <Box key={`said-${i}`} marginTop={1}>
-              <Box width={2} flexShrink={0}>
-                {m.role === 'user' && <Text dimColor={typed === null}>›</Text>}
-              </Box>
-              <Box flexGrow={1} flexShrink={1}>
-                <Text wrap="wrap" dimColor={m.role === 'user' && typed === null}>{typed ?? m.text}</Text>
-              </Box>
+        const shown = ordered(list)
+        const isResolvedOpen = await read($, showResolved)
+        const inner = Math.max(20, width - 4)
+        // As gitsight's sections: a dim capitalised title and count ruled to the edge; a toggle, if
+        // any, ends the rule at the right, and the whole row presses it.
+        const section = (title: string, toggle?: { key: string; label: string; press: () => unknown }) => {
+          const row = (
+            <Box width={inner} gap={1}>
+              <Text dimColor wrap="truncate-end">{`${title} ${'─'.repeat(Math.max(0, inner - title.length - 1 - (toggle ? 1 + toggle.label.length : 0)))}`}</Text>
+              {toggle && <Text dimColor>{toggle.label}</Text>}
             </Box>
           )
-        })}
-      </Box>,
-      // Full screen, the surface keeps Esc to leave it, which closes the pane.
-      e.props.placement === 'full' ? 'enter send · esc close' : 'enter send · esc back',
-      <Box borderStyle="round" borderDimColor={!steering} borderColor={steering ? 'permission' : undefined} paddingX={1} marginTop={1}>
-        <Input
-          key="steer"
-          placeholder={t.isResolved ? 'Resolved · message it to reopen' : 'Message this thread'}
-          value={await read($, draft)}
-          submitLabel="send"
-          onInput={text => void update($, draft, () => text)}
-          onSubmit={text => steer($, text)}
-        />
-      </Box>,
-    )
-  })
+          return toggle ? (
+            <Button key={toggle.key} plain label={`${title} ${toggle.label}`} onPress={toggle.press}>
+              {row}
+            </Button>
+          ) : (
+            row
+          )
+        }
+        return frame(
+          tabs,
+          shown.length === 0 ? (
+            <Box marginTop={1}>
+              <Text dimColor>No threads yet. Work you ask for starts one.</Text>
+            </Box>
+          ) : (
+            <Box flexDirection="column" gap={1} marginTop={1}>
+              {GROUPS.flatMap(g => {
+                const rows = shown.filter(k => groupOf(k) === g)
+                if (rows.length === 0) return []
+                const title = `${g.toUpperCase()} ${rows.length}`
+                // Resolved is done work: folded by default, and when open one dim line a thread, with no status line.
+                if (g === 'resolved')
+                  return [
+                    <Box key="group:resolved" flexDirection="column" gap={1}>
+                      {section(title, { key: 'resolved', label: isResolvedOpen ? '⌄' : '›', press: () => update($, showResolved, v => !v) })}
+                      {isResolvedOpen &&
+                        rows.map(k => (
+                          <Button key={`row:${k.id}`} plain label={k.title} onPress={() => pick($, k.id)}>
+                            <Box gap={1}>
+                              <Text color="success" dimColor>✓</Text>
+                              <Box flexGrow={1} flexShrink={1}>
+                                <Text dimColor wrap="truncate-end">{k.title}</Text>
+                              </Box>
+                              <Box flexShrink={0}>
+                                <Text dimColor>{age(now - k.at)}</Text>
+                              </Box>
+                            </Box>
+                          </Button>
+                        ))}
+                    </Box>,
+                  ]
+                return [
+                  <Box key={`group:${g}`} flexDirection="column" gap={1}>
+                    {section(title)}
+                    {rows.map(k => (
+                      // A Button holding a Box is a card: the terminal marks its focus with a bar at the left, not inverse.
+                      <Button key={`row:${k.id}`} plain label={k.title} onPress={() => pick($, k.id)}>
+                        <Box flexDirection="column">
+                          {heading(k)}
+                          {(k.line || pips(k.steps)) && (
+                            <Box paddingLeft={2} gap={1}>
+                              {pips(k.steps) && (
+                                <Box flexShrink={0}>
+                                  <Text>{pips(k.steps)}</Text>
+                                </Box>
+                              )}
+                              {k.line && <Text dimColor wrap="truncate-end">{k.line}</Text>}
+                            </Box>
+                          )}
+                        </Box>
+                      </Button>
+                    ))}
+                  </Box>,
+                ]
+              })}
+            </Box>
+          ),
+          '←→ tabs · ↑↓ move · enter open · esc close',
+        )
+      }
+
+      const said = await read($, transcript)
+      const steering = await read($, isSteering)
+      return frame(
+        <Box flexDirection="column">
+          <Box justifyContent="space-between">
+            <Button key="back" plain onPress={() => pick($, null)}>
+              <Text bold color="permission">[‹ Back]</Text>
+            </Button>
+            <Button key="resolve" plain label={t.isResolved ? '[↺ Reopen]' : '[✓ Resolve]'} onPress={() => resolve($, t.id, !t.isResolved)} />
+          </Box>
+          <Box marginTop={1}>{heading(t)}</Box>
+          {pips(t.steps) && (
+            <Box paddingLeft={2}>
+              <Text>{pips(t.steps)}</Text>
+            </Box>
+          )}
+        </Box>,
+        <Box flexDirection="column">
+          {said.length === 0 && (
+            <Box marginTop={1}>
+              <Text dimColor>Nothing said yet.</Text>
+            </Box>
+          )}
+          {said.map((m, i) => {
+            if (m.role === 'tools')
+              return (
+                <Box key={`said-${i}`} marginTop={1} paddingLeft={2}>
+                  <Text dimColor wrap="truncate-end">{foldLine(m)}</Text>
+                </Box>
+              )
+            // What the person typed here reads as their own words, without the note steer() wraps it in.
+            const typed = m.role === 'user' ? typedHere(m.text) : null
+            return (
+              <Box key={`said-${i}`} marginTop={1}>
+                <Box width={2} flexShrink={0}>
+                  {m.role === 'user' && <Text dimColor={typed === null}>›</Text>}
+                </Box>
+                <Box flexGrow={1} flexShrink={1}>
+                  <Text wrap="wrap" dimColor={m.role === 'user' && typed === null}>{typed ?? m.text}</Text>
+                </Box>
+              </Box>
+            )
+          })}
+        </Box>,
+        // Full screen, the surface keeps Esc to leave it, which closes the pane.
+        e.props.placement === 'full' ? 'enter send · esc close' : 'enter send · esc back',
+        <Box borderStyle="round" borderDimColor={!steering} borderColor={steering ? 'permission' : undefined} paddingX={1} marginTop={1}>
+          <Input
+            key="steer"
+            placeholder={t.isResolved ? 'Resolved · message it to reopen' : 'Message this thread'}
+            value={await read($, draft)}
+            submitLabel="send"
+            onInput={text => void update($, draft, () => text)}
+            onSubmit={text => steer($, text)}
+          />
+        </Box>,
+      )
+    }),
+  )
 }

@@ -832,6 +832,48 @@ test('strict from /config can be turned off in Settings', strict, async ($, on) 
   expect(reached.map(c => c.tool)).toEqual(['Edit'])
 })
 
+// The plugin's data folder, its manifest and the files written there, by path.
+function disk(on: any) {
+  const files: Record<string, string> = {}
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: '/data' } }))
+  on('fs.list', () => ({ value: [] }))
+  on('fs.read', () => ({ value: '{"version":"9.9.9"}' }))
+  on('fs.write', (_: unknown, e: { path: string; text: string }) => {
+    files[e.path] = e.text
+    return { value: undefined }
+  })
+  return files
+}
+
+test('local telemetry, once on, writes hook timings and outcomes to the data folder, and no prompt text', async ($, on) => {
+  const files = disk(on)
+  await start($, on)
+  const ui = await settingsTab($)
+  await ui.press({ key: 'set:isTelemetry' })
+  await $.prompt.submit(typed('Fix the secret login form') as any)
+  await ui.press({ key: 'set:isTelemetry' })
+
+  const [path, text] = Object.entries(files)[0]!
+  expect(path).toMatch(/^\/data\/telemetry\/.+\.jsonl$/)
+  const lines = text.trim().split('\n').map(l => JSON.parse(l))
+  expect(lines[0]).toMatchObject({ ev: 'telemetry.on', version: '9.9.9' })
+  expect(lines.find(l => l.ev === 'prompt.submit')?.ms).toBeGreaterThanOrEqual(0)
+  expect(lines.find(l => l.ev === 'setting')).toMatchObject({ key: 'isTelemetry', value: false })
+  expect(lines.at(-1)).toMatchObject({ ev: 'totals' })
+  expect(lines.at(-1).hooks['prompt.submit'].n).toBe(1)
+  expect(text).not.toMatch(/secret/)
+})
+
+test('local telemetry is off by default and writes nothing', async ($, on) => {
+  const files = disk(on)
+  const { tick } = await start($, on)
+  await $.prompt.submit(typed('Fix the login form') as any)
+  await tick()
+  await tick()
+  await tick()
+  expect(files).toEqual({})
+})
+
 const unreadable = (on: any) =>
   on('state.get', (_: unknown, e: { key: string }, next: any) => {
     if (e.key === 'settings') throw new Error('state unreadable')
